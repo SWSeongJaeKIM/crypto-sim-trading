@@ -216,6 +216,16 @@ _warned_insufficient_bars: set[tuple[str, str]] = set()
 _warned_candle_nan: dict[str, float] = {}
 _CANDLE_NAN_LOG_INTERVAL_SEC = 3600
 
+# MAX_TRADE_FRACTION이 과거 고정 50%(README에 기록된 옛값)보다 공격적인 90%로
+# 이미 바뀌었는데(위 상수 선언부), 실제로 고확신 신호(90% 근처 베팅)가 얼마나
+# 자주 나오는지는 지금까지 집계된 적이 없었다. 값 자체를 당장 낮추거나 올리지
+# 않고, 먼저 분포를 관측해 조정 필요 여부를 판단할 근거부터 쌓는다 — 신호/베팅
+# 로직은 전혀 건드리지 않는 순수 카운터다 (analysis_team risk 리포트
+# 2026-11-28_2318 발견점 #2, 구체적 제안 #2, synthesizer Top3 #2).
+_HIGH_CONFIDENCE_THRESHOLD = 0.9  # 이 이상이면 "MAX_TRADE_FRACTION 근처"로 집계
+_confidence_stats = {"near_cap": 0, "total": 0, "last_logged": None}
+_CONFIDENCE_STATS_LOG_INTERVAL_SEC = 3600
+
 # portfolio.py는 코인당 자본을 균등 분배(1/6)하지만, 가격 변동에 따라 특정
 # 코인의 평가금액이 한쪽으로 쏠릴 수 있다. 지금까지는 slot_values_krw()가
 # DB(slot_values 테이블)에 저장만 되고 임계치 경고는 없어, 쏠림이 심해져도
@@ -656,6 +666,16 @@ def run_one_cycle(conn) -> float | None:
                     signals[coin] = (signal_, confidence)
                     price = prices_krw[coin]
 
+                    # BUY/SELL 신호에서만 실제로 베팅 비율로 이어지므로(아래
+                    # confidence_to_trade_fraction 호출부), HOLD는 집계에서
+                    # 제외한다. 집계만 하고 바로 쓰지 않는 관측용 카운터이므로
+                    # 사이클마다 즉시 로그하지 않고 1시간 간격으로 요약해서만
+                    # 남긴다 (run.log 폭주 방지, 다른 쓰로틀과 동일한 패턴).
+                    if signal_ in ("BUY", "SELL"):
+                        _confidence_stats["total"] += 1
+                        if confidence >= _HIGH_CONFIDENCE_THRESHOLD:
+                            _confidence_stats["near_cap"] += 1
+
                     if strat_name == "lstm_predictor":
                         # 바로 위 signal_with_confidence(df)가 이미 이 코인에 대해
                         # predict_proba를 호출해 strat.last_prob_up에 남겨뒀다 —
@@ -832,6 +852,26 @@ def run_one_cycle(conn) -> float | None:
     _trades_breakdown = ", ".join(f"{k}:{v}" for k, v in _trades_by_key.items())
     _trades_suffix = f" ({_trades_breakdown})" if _trades_breakdown else ""
     log.info(f"사이클 완료 @ {now} | 가격 샘플 BTC={prices_krw.get('BTC')} | 거래 {_trades_this_cycle}건{_trades_suffix}")
+
+    # MAX_TRADE_FRACTION 근처 고확신 신호 빈도를 1시간마다 요약 로그로 남기고
+    # 집계를 리셋한다(누적이 아니라 "최근 1시간 동안의 비율"을 보기 위함).
+    # 전체 BUY/SELL 신호가 0건인 시간대엔 분모가 0이라 바로 스킵한다.
+    _now_mono_conf = time.monotonic()
+    _last_logged_conf = _confidence_stats["last_logged"]
+    if _last_logged_conf is None:
+        _confidence_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_conf) >= _CONFIDENCE_STATS_LOG_INTERVAL_SEC:
+        _total = _confidence_stats["total"]
+        _near_cap = _confidence_stats["near_cap"]
+        if _total > 0:
+            log.info(f"[확신도 분포 관측] 최근 {_CONFIDENCE_STATS_LOG_INTERVAL_SEC // 60}분간 "
+                     f"BUY/SELL 신호 {_total}건 중 확신도 {_HIGH_CONFIDENCE_THRESHOLD:.0%} 이상(베팅 "
+                     f"비율 {MAX_TRADE_FRACTION:.0%} 근처) {_near_cap}건 "
+                     f"({_near_cap / _total:.1%}) — 관측용 집계, MAX_TRADE_FRACTION 조정 여부는 "
+                     f"이 분포를 보고 사람이 판단")
+        _confidence_stats["total"] = 0
+        _confidence_stats["near_cap"] = 0
+        _confidence_stats["last_logged"] = _now_mono_conf
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
     # 되돌린다 — 그동안은 다음 사이클 시작(위 379행 "collecting")까지 약 55초+
     # 동안 대시보드가 실제로는 대기 중인데도 "신호 계산/매매 중"으로 표시됐다
