@@ -3390,5 +3390,125 @@
         "decision": "skipped",
         "reason": "매매 핵심 판단(진입 신호 발생 조건)을 바꾸는 변경이다. strategy 리포트 자신이 트레이드오프에서 거래량 필터 임계값이 알트코인 매매 기회를 과도하게 줄일 수 있다고 경고했고, 실제 손익 효과는 백테스트/운영 데이터로만 확인 가능해 판단 기준 2번을 만족하지 못한다. 또한 synthesizer가 이 제안과 risk의 추가매수 가드를 동시 적용하면 매매 빈도가 과도하게 줄어들 위험을 지적하며 \"하나씩 넣어 효과를 분리 측정\"을 권고한 점도 당장 자동 반영하지 않을 추가 근거다. 리포트에 남겨 사람이 백테스트 후 판단하도록 한다.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "execution",
+        "proposal": "main_loop.py 707행 try 블록(모드별 set_portfolio/add_trades/add_snapshot/add_slot_values 4개 쓰기)을 SAVEPOINT/RELEASE/ROLLBACK TO로 감싸 완전한 원자성 확보 (execution 발견점 #1, 구체적 제안 #1, synthesizer 참고 — Top3 외 execution 자체 최우선 순위)",
+        "decision": "applied",
+        "reason": "기존에는 모드 단위 try/except로 실패 전파만 막았을 뿐, 실패 전 이미 실행된 일부 쓰기는 사이클 전체 트랜잭션에 남아 그대로 커밋될 수 있었다(코드 주석이 스스로 인정한 공백). SAVEPOINT는 순수 저장 계층 버그 수정이고 매매 판단(신호/베팅비율/손절)에는 전혀 영향이 없으며, storage.py의 connect()/커밋 타이밍과 충돌 없이 중첩 가능함을 코드 리뷰로 확인했다. 독립 스크립트로 여러 모드 중 하나만 중간에 실패시키는 시나리오를 시뮬레이션해, 실패한 모드의 쓰기만 정확히 롤백되고 이미 성공한 다른 모드/전략의 쓰기는 그대로 남아 최종 커밋됨을 검증했다. synthesizer Top3에는 포함되지 않았지만(로그 전용 항목보다 리스크가 약간 높다고 판단했을 수 있음) execution 리포트 자체의 최우선 발견점이고 실제 운영 데이터 없이도 코드 리뷰+시뮬레이션만으로 효과가 명백해 반영 기준을 전부 만족한다.",
+        "commit": "e857b05"
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "execution",
+        "proposal": "캔들 신선도 체크 루프(531~555행 근처)에 df 전체 기준 close NaN 개수 진단 로그 추가 — 마지막 행은 정상이나 중간 행에 이상치가 섞인 경우 조기 발견 (execution 발견점 #2, 구체적 제안 #2, synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "로직 변경 없이 기존 _warned_stale_candle과 동일한 코인별 1시간 쓰로틀 경고만 추가하는 순수 관측 코드라 리스크가 거의 없다. pandas NaN 카운트 동작을 독립 스크립트로 확인했다.",
+        "commit": "5d306cd"
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "execution",
+        "proposal": "lstm_model.py에 can_load_model(coin) 헬퍼를 추가하고 main_loop.py 995행 missing_models 체크를 exists() 대신 이걸로 교체해 손상된 모델 파일도 최초 학습 대상에 포함 (execution 발견점 #3, 구체적 제안 #3, synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "시작 시 1회만 수행되는 체크이고(사이클마다 반복되지 않음), _load_model()의 기존 캐시 메커니즘을 그대로 재사용해 중복 로드가 없다. 손상 파일 감지는 매매 로직과 무관한 순수 버그 수정이며, 리스크는 PC 재시작 시 기동 시간이 코인 수만큼(수 초) 늘어나는 정도로 낮다. 이 세션 환경에 torch가 설치돼 있지 않아 실제 모듈 임포트 테스트는 못했지만, (1)파일없음 (2)손상파일(로드실패) (3)정상파일 3가지 케이스에 대해 동일한 제어 흐름을 재현하는 stub으로 시뮬레이션해 기대대로 False/False/True를 반환하고 손상 케이스에서 캐시가 오염되지 않음을 검증했다.",
+        "commit": "0156d56"
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "risk",
+        "proposal": "portfolio.py에 calmar_like_score() 조회용 메서드 추가: pnl_pct() / max(max_drawdown_pct, 1.0) (risk 발견점 #3, 구체적 제안 #3, synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "이미 저장돼 있는 두 필드(pnl_pct, max_drawdown_pct)만으로 즉시 계산하는 조회 전용 메서드라 DB 마이그레이션이 필요 없고, 매매 판단에는 전혀 영향 없는 순수 관측 지표다. 실제로는 이 공식이 dashboard.py에 이미 인라인으로 구현돼 있었음을 발견해(동일한 pnl / max(mdd, 1.0) 계산), 새로 추가한 메서드로 그 중복 코드를 교체하는 리팩터링까지 함께 했다 — 계산식은 바뀌지 않았음을 독립 스크립트로 기존 인라인 공식과 새 메서드가 같은 값을 반환하는지 검증했다.",
+        "commit": "1f7b099"
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "risk",
+        "proposal": "main_loop.py 42행 MAX_TRADE_FRACTION을 당장 낮추기보다, 확신도 분포(0.9 근처까지 가는 빈도)를 먼저 로그/집계해 조정 여부를 판단할 근거부터 쌓기 (risk 발견점 #2, 구체적 제안 #2, synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "신호/베팅 로직은 전혀 건드리지 않고, BUY/SELL 신호의 confidence가 0.9 이상인 빈도만 집계해 1시간마다 요약 로그를 남기는 순수 관측 코드다. MAX_TRADE_FRACTION 값 자체의 변경(매매 핵심 판단)은 의도적으로 포함하지 않았다 — 판단 기준 2번에 따라 그 부분은 운영 데이터(이 로그로 쌓일 분포)를 보고 사람이 결정할 몫으로 남긴다. 카운트 누적과 1시간 주기 플러시+리셋 로직을 독립 스크립트로 시뮬레이션해 검증했다.",
+        "commit": "1768d18"
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "risk",
+        "proposal": "portfolio.py STOP_LOSS_PCT를 단일 상수 대신 코인별 override 가능한 dict 구조로 먼저 바꾸고(값은 그대로 0.08 유지), storage.stop_loss_counts_by_coin() 결과를 대시보드에 노출해 코인별 손절 빈도 차이가 실제로 존재하는지부터 확인 (risk 발견점 #1, 구체적 제안 #1)",
+        "decision": "skipped",
+        "reason": "구조 변경 자체는 기본값을 그대로 유지하면 저위험이지만, risk 리포트 스스로 '코인 간 변동성 차이가 실제로 존재하는지'와 '손절 빈도 차이'는 실제 운영 데이터(코인별 손절 횟수 이력)를 봐야 확정할 수 있다고 명시했고, 대시보드 노출까지 포함하면 이번 회차에 반영하기로 한 저위험 관측 지표 3종(SAVEPOINT, NaN 로그, can_load_model, calmar_like_score, confidence 분포 로그)보다 범위가 커진다. 애매하면 반영하지 않는다는 원칙에 따라 이번에는 보류하고, 사람이 직접 우선순위를 판단하도록 리포트에만 남긴다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "lstm",
+        "proposal": "FEATURE_COLS에 BTC 상관관계 피처(ret_btc) 추가 (lstm 발견점 #1, 구체적 제안 #1)",
+        "decision": "skipped",
+        "reason": "lstm 리포트 자신이 트레이드오프에서 명시한 대로, N_FEATURES가 바뀌면 기존 저장된 {coin}_lstm.pt를 load_state_dict로 이어받을 수 없어(shape mismatch) 6개 코인 전체를 finetune=False로 전체 재학습해야 한다. 이는 판단 기준 3번(운영 중단급 변경 제외)에 어긋나고, 효과(예측 정확도 개선 여부)도 val_accuracy 추이 같은 실제 운영 데이터로만 확인 가능해 판단 기준 2번도 만족하지 못한다. 2026-11-28_2221 회차에 동일 사유로 이미 한 번 스킵된 제안과 본질적으로 같다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "lstm",
+        "proposal": "build_features에 open_time 기반 시간 주기성(sin/cos) 피처 2개 추가 (lstm 발견점 #2, 구체적 제안 #2)",
+        "decision": "skipped",
+        "reason": "BTC 상관 피처와 동일한 이유(N_FEATURES 변경 -> 기존 모델 전체 재학습 강제, 운영 중단급 변경)로 판단 기준 3번을 만족하지 못한다. lstm 리포트 자신도 암호화폐가 24시간 거래되는 특성상 효과가 제한적일 수 있다고 인정했다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "lstm",
+        "proposal": "PROB_BUY_MIN/PROB_SELL_MAX(전역 0.60/0.40)를 코인별 override 가능한 dict로 분리 (lstm 발견점 #3, 구체적 제안 #3)",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(신호 발생 임계값)을 코인별로 바꾸는 변경이다. lstm 리포트 자신이 트레이드오프에서 '임계값 조정은 고정된 홀드아웃 기간에서만 해야 한다'고 명시해, 효과 검증에 실제 운영 데이터가 필요함을 인정했다. 판단 기준 2번에 따라 코드 리뷰만으로 반영하지 않는다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "lstm",
+        "proposal": "finetune_chain_length가 기록만 되고 임계치 초과 시 전체 재학습을 트리거하는 실제 정책 연결이 없음 (lstm 발견점 #4, 구체적 제안 #4, synthesizer Top3 #2)",
+        "decision": "skipped",
+        "reason": "코드 확인 결과 이 제안은 이미 이전 회차(2026-11-22_2118/2026-11-23_0117 근방)에 구현 완료된 상태다 — main_loop.py에 FINETUNE_CHAIN_LENGTH_RESET_THRESHOLD=30 상수와 retrain_lstm() 내부에 lstm_model.get_finetune_chain_length(coin) 조회 후 임계치 초과 시 force_full_retrain으로 finetune=False를 강제하는 로직이 이미 존재함을 확인했다. lstm 분석가가 lstm_model.py 파일만 보고 main_loop.py의 호출부(정책이 실제로 적용되는 곳)를 확인하지 않아 생긴 오탐으로 판단해, 추가 변경 없이 '이미 구현됨'으로 기록만 남긴다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "storage",
+        "proposal": "SCHEMA에 PRAGMA auto_vacuum=INCREMENTAL 추가 + 1회성 VACUUM 마이그레이션 + 일일 정리 블록에 incremental_vacuum(2000) 호출 추가 (storage 발견점 #2, 구체적 제안, synthesizer Top3 #3)",
+        "decision": "skipped",
+        "reason": "기존 trading.db는 이미 테이블이 생성돼 있어 PRAGMA만으로는 적용되지 않고 1회성 VACUUM이 필요하다고 제안 자체가 명시한다 — 이는 운영 중인 실제 DB 파일의 데이터 전체를 재작성하는 변환 작업으로, 판단 기준 3번(운영 중단이 필요하거나 기존 데이터 변환이 필요한 제안 제외)에 해당한다. synthesizer도 쓰기 잠금 점유 시간 증가로 사이클 지연 가능성을 지적했고, 이 세션은 사용자 PC의 실제 trading.db에 접근할 수 없어 VACUUM이 실제 운영 중 얼마나 걸리는지 검증할 방법도 없다. 사람이 직접 적절한 시점(예: 서비스 재시작 시)에 수행하도록 리포트에만 남긴다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "storage",
+        "proposal": "trades 테이블 장기 아카이빙 전략 도입 (storage 발견점 #1)",
+        "decision": "skipped",
+        "reason": "storage 리포트 자신이 '지금 당장 코드를 바꾸기보다 db_file_size_mb() 로그를 몇 달 관찰한 뒤 다음 라운드 후보로 고려하라'고 명시적으로 유보를 권고했다. 그 권고를 그대로 따른다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "strategy",
+        "proposal": "ma_cross_rsi/bollinger_rsi/macd_momentum/trend_follow 기간 파라미터를 1분봉에 맞게 축소(예: short=5/long=15 등) (strategy 구체적 제안 #1)",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(진입/청산 임계값)을 바꾸는 변경이며, strategy 리포트 자신이 '반드시 백테스트로 신호 빈도/손익 변화를 먼저 확인해야 한다'고 명시했다. 운영 데이터(백테스트) 없이는 판단 기준 2번을 만족할 수 없다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "strategy",
+        "proposal": "MACrossRSIStrategy/BollingerRSIStrategy에 거래량 기반 필터(저유동성 구간 신호 억제) 추가 (strategy 구체적 제안 #2)",
+        "decision": "skipped",
+        "reason": "진입 신호 발생 조건을 바꾸는 매매 핵심 판단이다. strategy 리포트가 스스로 임계치 설정에 따라 유효 신호까지 걸러질 위험을 지적했고, 실제 손익 효과는 운영 데이터로만 확인 가능하다. 2026-11-28_2221 회차에 동일 사유로 이미 스킵된 제안과 같은 범주다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2318",
+        "role": "strategy",
+        "proposal": "BollingerRSIStrategy에 밴드워킹 방지 로직(연속 밴드 터치 시 신호 억제, 또는 ADX 기반 평균회귀 비활성화) 추가 (strategy 구체적 제안 #3)",
+        "decision": "skipped",
+        "reason": "평균회귀 전략의 진입 조건 자체를 바꾸는 매매 핵심 판단이다. strategy 리포트가 스스로 이 변경이 진입 빈도를 크게 줄일 수 있다고 인정했고, 효과는 백테스트로만 검증 가능해 판단 기준 2번을 만족하지 못한다.",
+        "commit": null
     }
 ]
