@@ -206,6 +206,16 @@ _CANDLE_STALENESS_WARN_SEC = 240  # 4분(Upbit 정상 응답 지연 오탐 방�
 # (strat_name, coin) 조합마다 최초 1회만 경고한다.
 _warned_insufficient_bars: set[tuple[str, str]] = set()
 
+# prices_krw 추출과 신선도 체크는 캔들의 "마지막 행"만 본다. Upbit 응답이
+# 마지막 행은 정상이면서 중간 행에 NaN/이상치를 섞어 보내는 경우, 전략의
+# signal_with_confidence(df)는 df 전체를 쓰므로 어떤 경고 경로도 거치지 않고
+# 조용히 왜곡된 신호가 계산될 수 있었다. 매매 로직은 건드리지 않고 순수
+# 진단용 카운트만 남긴다 — 다른 쓰로틀들과 동일한 코인별 1시간 패턴
+# (analysis_team execution 리포트 2026-11-28_2318 발견점 #2, synthesizer
+# Top3 #1).
+_warned_candle_nan: dict[str, float] = {}
+_CANDLE_NAN_LOG_INTERVAL_SEC = 3600
+
 # portfolio.py는 코인당 자본을 균등 분배(1/6)하지만, 가격 변동에 따라 특정
 # 코인의 평가금액이 한쪽으로 쏠릴 수 있다. 지금까지는 slot_values_krw()가
 # DB(slot_values 테이블)에 저장만 되고 임계치 경고는 없어, 쏠림이 심해져도
@@ -539,6 +549,20 @@ def run_one_cycle(conn) -> float | None:
         try:
             if not len(df):
                 continue
+            # 마지막 행이 아니라 df 전체(전략이 실제로 쓰는 범위)에서 NaN
+            # 개수를 센다 — 신호 왜곡 가능성을 조기에 드러내기 위한 관측용
+            # 체크일 뿐, 신호 계산 자체는 건드리지 않는다.
+            nan_count = int(df["close"].isna().sum())
+            if nan_count > 0:
+                last_logged = _warned_candle_nan.get(coin)
+                if last_logged is None or (now_mono - last_logged) >= _CANDLE_NAN_LOG_INTERVAL_SEC:
+                    log.warning(f"[{coin}] 캔들 중 {nan_count}개 행의 close가 NaN — 마지막 행은 "
+                                 f"정상이라 가격 추출/신선도 체크는 통과했지만, 전략이 보는 "
+                                 f"전체 구간에 이상치가 섞여 신호가 왜곡될 수 있음 (같은 코인은 "
+                                 f"{_CANDLE_NAN_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
+                    _warned_candle_nan[coin] = now_mono
+            else:
+                _warned_candle_nan.pop(coin, None)  # 복구됐으니 다음에 다시 섞이면 즉시 경고
             last_open_time = df["open_time"].iloc[-1]
             staleness_sec = (now_kst_naive - last_open_time).total_seconds()
             if staleness_sec >= _CANDLE_STALENESS_WARN_SEC:
