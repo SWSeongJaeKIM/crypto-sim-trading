@@ -206,6 +206,16 @@ _CANDLE_STALENESS_WARN_SEC = 240  # 4분(Upbit 정상 응답 지연 오탐 방�
 # (strat_name, coin) 조합마다 최초 1회만 경고한다.
 _warned_insufficient_bars: set[tuple[str, str]] = set()
 
+# portfolio.py는 코인당 자본을 균등 분배(1/6)하지만, 가격 변동에 따라 특정
+# 코인의 평가금액이 한쪽으로 쏠릴 수 있다. 지금까지는 slot_values_krw()가
+# DB(slot_values 테이블)에 저장만 되고 임계치 경고는 없어, 쏠림이 심해져도
+# run.log로는 알 수 없었다 (analysis_team risk 리포트 2026-11-28_2118 구체적
+# 제안 #2). 자동 리밸런싱이 아니라 관측용 경고만 추가하며, 매매 판단에는
+# 영향 없다. (포트폴리오 키, 코인)별 1시간 쓰로틀로 로그 폭주를 막는다.
+_warned_coin_concentration: dict[tuple[str, str], float] = {}
+_COIN_CONCENTRATION_LOG_INTERVAL_SEC = 3600
+_COIN_CONCENTRATION_WARN_RATIO = 0.4
+
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
 # 플래그. _handle_sigint가 항상 "이번 사이클 끝나면 정지합니다"라고 출력하면,
@@ -707,7 +717,30 @@ def run_one_cycle(conn) -> float | None:
                     # 추가한 것뿐이라 배분/손절선 등 매매 판단에는 영향 없음
                     # (analysis_team risk 리포트 2026-11-22_1922 발견점 #2,
                     # synthesizer Top3 #3).
-                    storage.add_slot_values(conn, key, now, pf.slot_values_krw(prices_krw))
+                    _slot_values = pf.slot_values_krw(prices_krw)
+                    storage.add_slot_values(conn, key, now, _slot_values)
+                    # 코인 쏠림 경고 — 저장 실패와 무관하게 평가할 수 있도록
+                    # 별도 try로 감싸, 이 경고 자체의 오류가 위 저장 경로의
+                    # except로 잘못 집계되지 않게 한다.
+                    try:
+                        if total_value > 0:
+                            now_mono = time.monotonic()
+                            for _coin, _slot_val in _slot_values.items():
+                                if _slot_val / total_value < _COIN_CONCENTRATION_WARN_RATIO:
+                                    continue
+                                _ck = (key, _coin)
+                                _last = _warned_coin_concentration.get(_ck)
+                                if _last is not None and (now_mono - _last) < _COIN_CONCENTRATION_LOG_INTERVAL_SEC:
+                                    continue
+                                _warned_coin_concentration[_ck] = now_mono
+                                log.warning(
+                                    f"[{key}] 코인 쏠림: {_coin}이 포트폴리오 총 평가금액의 "
+                                    f"{_slot_val / total_value:.1%}를 차지 (임계값 "
+                                    f"{_COIN_CONCENTRATION_WARN_RATIO:.0%}) — 관측용 경고이며 "
+                                    f"자동 리밸런싱은 하지 않음"
+                                )
+                    except Exception as e:
+                        log.warning(f"[{key}] 코인 쏠림 경고 계산 중 에러(무시하고 계속 진행): {e}")
                 except Exception as e:
                     log.exception(f"[{key}] 포트폴리오/거래/스냅샷/슬롯값 저장 중 에러 — 이번 "
                                    f"사이클 이 모드의 저장만 건너뜀 (같은 전략의 다른 모드나 "
