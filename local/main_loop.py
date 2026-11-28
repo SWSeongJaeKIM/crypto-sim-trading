@@ -717,10 +717,15 @@ def run_one_cycle(conn) -> float | None:
                     # 전부 건너뛰어졌다 (analysis_team storage 리포트
                     # 2026-11-23_0219 발견점 #1). 이미 적용된 전략 단위 격리(548행
                     # 근처)와 코인 단위 격리(576행 근처)와 같은 패턴을 모드 단위
-                    # 에도 적용해, 한 모드의 저장 실패가 같은 전략의 다른 모드나
-                    # 다른 전략까지 건너뛰게 하지 않는다. (완전한 원자성에는 DB
-                    # savepoint가 필요하지만, 최소한 실패 전파 범위를 이 모드
-                    # 하나로 좁힌다.)
+                    # 에도 적용했었지만, 이것만으로는 "완전한 원자성"이 아니다 —
+                    # 넷 중 하나가 실패해도 그 앞에서 이미 실행된 쓰기는 이번
+                    # 사이클의 바깥쪽(storage.connect() with 블록) 트랜잭션에
+                    # 그대로 남아 사이클 끝에 커밋된다. SAVEPOINT로 이 4개 쓰기만
+                    # 감싸, 실패 시 이 모드의 쓰기만 정확히 롤백하고(그 전/다음
+                    # 모드나 전략의 이미 커밋 대기 중인 쓰기는 그대로 유지) 완전한
+                    # 모드 단위 원자성을 보장한다 (analysis_team execution 리포트
+                    # 2026-11-28_2318 발견점 #1, 구체적 제안 #1).
+                    conn.execute("SAVEPOINT mode_write")
                     storage.set_portfolio(conn, key, pf.to_doc(), now)
                     # new_trades_as_dicts()는 [asdict(t) for t in self.new_trades]로 순수
                     # 읽기 연산이라(portfolio.py) 변수로 캐싱해 재사용해도 안전하다 — 이번
@@ -740,6 +745,8 @@ def run_one_cycle(conn) -> float | None:
                     # synthesizer Top3 #3).
                     _slot_values = pf.slot_values_krw(prices_krw)
                     storage.add_slot_values(conn, key, now, _slot_values)
+                    # 4개 쓰기가 모두 성공했으니 이 모드의 savepoint를 확정한다.
+                    conn.execute("RELEASE mode_write")
                     # 코인 쏠림 경고 — 저장 실패와 무관하게 평가할 수 있도록
                     # 별도 try로 감싸, 이 경고 자체의 오류가 위 저장 경로의
                     # except로 잘못 집계되지 않게 한다.
@@ -763,10 +770,23 @@ def run_one_cycle(conn) -> float | None:
                     except Exception as e:
                         log.warning(f"[{key}] 코인 쏠림 경고 계산 중 에러(무시하고 계속 진행): {e}")
                 except Exception as e:
+                    # SAVEPOINT 안에서 실패했으니 이 모드의 4개 쓰기(이미 성공한
+                    # 것까지 포함)만 롤백한다. ROLLBACK TO는 savepoint 생성
+                    # 이후의 변경만 되돌리고 그 이전에 커밋 대기 중이던 다른
+                    # 모드/전략의 쓰기는 건드리지 않는다. savepoint 자체가 아직
+                    # 열려 있어야 하므로(이미 RELEASE됐다면 여기로 올 수 없다)
+                    # 안전하게 롤백 후 해제한다.
+                    try:
+                        conn.execute("ROLLBACK TO mode_write")
+                        conn.execute("RELEASE mode_write")
+                    except Exception as rollback_err:
+                        log.exception(f"[{key}] SAVEPOINT 롤백 자체가 실패 — 이번 사이클의 "
+                                       f"바깥쪽 트랜잭션 전체가 위험할 수 있음: {rollback_err}")
+                        raise
                     log.exception(f"[{key}] 포트폴리오/거래/스냅샷/슬롯값 저장 중 에러 — 이번 "
                                    f"사이클 이 모드의 저장만 건너뜀 (같은 전략의 다른 모드나 "
-                                   f"다른 전략의 저장에는 영향 없음, 이미 실행된 일부 저장 "
-                                   f"호출은 이번 사이클 트랜잭션에 남아 커밋될 수 있음): {e}")
+                                   f"다른 전략의 저장에는 영향 없음, SAVEPOINT로 이 모드의 "
+                                   f"쓰기는 전부 롤백됨): {e}")
                     continue
         except Exception as e:
             log.exception(f"[{strat_name}] 전략 처리 중 에러, 이번 사이클은 건너뜀 "
