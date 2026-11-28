@@ -88,6 +88,14 @@ _warned_repeated_exception_lock = threading.Lock()
 _warned_count_clamp: dict[str, float] = {}
 _warned_count_clamp_lock = threading.Lock()
 
+# 네트워크 재수집이 완전히 실패해 디스크 캐시로 폴백할 때, 그 사실 자체를
+# 알리는 경고도 같은 "1시간에 1회" 쓰로틀로 남긴다 — 장애가 길어지면 60초
+# 사이클마다(하루 최대 1440회) 반복될 수 있는 경로이기 때문에 코인별로 묶는다
+# (analysis_team execution 리포트 2026-11-28_2118 발견점 #1/#2, synthesizer
+# Top3 #1).
+_warned_cache_fallback: dict[str, float] = {}
+_warned_cache_fallback_lock = threading.Lock()
+
 
 def _log_fetch_exception(log_prefix: str, coin: str, e: Exception) -> None:
     """실패마다 log.exception(전체 스택트레이스)을 남기는 대신, 같은
@@ -684,7 +692,34 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
                 # synthesizer Top3 #1). 이 read도 자체적으로 감싸서, 실패하면
                 # 이 코인만 None으로 빠지고 나머지 코인은 영향받지 않는다.
                 try:
-                    return coin, pd.read_csv(cache_path, parse_dates=["open_time"]), False
+                    cached = pd.read_csv(cache_path, parse_dates=["open_time"])
+                    # 정상 경로(위 incremental 병합)는 매번 90일(=days) cutoff를
+                    # 다시 적용하는데, 이 폴백 경로만 캐시 파일 전체를 그대로
+                    # 반환해 cutoff가 조용히 깨지고 있었다 — 특정 코인의 Upbit
+                    # 호출이 며칠 연속 실패하면 캐시가 갱신되지 않은 채 "점점
+                    # 오래된 전체 캐시"가 계속 반환돼, 학습 데이터 창이 설정값
+                    # 보다 조용히 넓어지는 상태가 로그에 전혀 드러나지 않았다
+                    # (analysis_team execution 리포트 2026-11-28_2118 발견점
+                    # #1). 정상 경로와 동일한 cutoff 필터를 여기에도 적용한다.
+                    cutoff = pd.Timestamp.now() - pd.Timedelta(days=days)
+                    cached = cached[cached["open_time"] >= cutoff].reset_index(drop=True)
+                    now_mono = time.monotonic()
+                    with _warned_cache_fallback_lock:
+                        last_logged = _warned_cache_fallback.get(coin)
+                        should_log = (
+                            last_logged is None
+                            or (now_mono - last_logged) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                        )
+                        if should_log:
+                            _warned_cache_fallback[coin] = now_mono
+                    if should_log:
+                        last_time = cached["open_time"].max() if len(cached) else "없음"
+                        with print_lock:
+                            log.warning(
+                                f"[{coin}] 캐시 폴백 사용 중 (캐시 마지막 시점 {last_time}) — "
+                                f"네트워크 복구 전까지 학습 데이터가 갱신되지 않음"
+                            )
+                    return coin, cached, False
                 except Exception as cache_e:
                     with print_lock:
                         log.warning(f"[{coin}] 캐시 CSV 폴백 read도 실패, 이 코인만 이번 "
