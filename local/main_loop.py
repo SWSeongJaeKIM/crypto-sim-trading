@@ -1076,6 +1076,14 @@ def main():
                          f"미확정 고아 predictions {n_pruned_stale_unresolved}건 삭제 (keep_days={STALE_UNRESOLVED_PREDICTIONS_KEEP_DAYS}), "
                          f"slot_values {n_pruned_slot_values}건 삭제 (keep_days={SLOT_VALUES_PRUNE_KEEP_DAYS}), "
                          f"소요 {_prune_elapsed:.1f}초")
+                # trades는 1차 원장이라 의도적으로 prune 대상에서 제외돼 영구
+                # 누적되므로, 지금까지는 db_file_size_mb()로 사람이 수동
+                # 확인해야만 전체 파일 크기 추세를 알 수 있었다. 이미 하루 1회
+                # 도는 이 유지보수 시점에 자동으로 함께 로그를 남겨, 수동 확인
+                # 없이도 장기 추세를 run.log에서 확인할 수 있게 한다 (analysis_team
+                # storage 리포트 2026-11-28_2118 발견점 #3, 구체적 제안 #2).
+                log.info(f"trading.db 크기: {storage.db_file_size_mb():.1f}MB (trades 등 "
+                         f"prune 대상 외 테이블 포함 전체 파일 크기)")
                 # 60초 주기 드리프트 경고(CYCLE_ELAPSED_WARN_THRESHOLD_SEC)는 prune 사이클을
                 # 의도적으로 제외하므로, prune 자체가 느려지는 상황은 별도 경고로 남긴다.
                 if _prune_elapsed > PRUNE_ELAPSED_WARN_THRESHOLD_SEC:
