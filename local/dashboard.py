@@ -922,7 +922,12 @@ def api_data():
                 # risk 리포트 2026-11-23_0318 발견점 #4, synthesizer Top3 #3).
                 # MDD가 거의 0인 초기 구간(0으로 나누기 방지)에는 분모를 1.0으로
                 # 바닥을 둔다 — 순수 표시용 지표라 거래 로직/배분에는 영향 없음.
-                "calmar_ratio": pnl / max(pf.max_drawdown_pct, 1.0),
+                # 계산식 자체는 그대로 두고, 여기 인라인으로 중복 구현돼 있던
+                # 공식을 portfolio.Portfolio.calmar_like_score()로 옮겨 재사용한다
+                # (위 total_value_krw()/slot_values_krw()와 같은 "공식 계산식
+                # 하나로 통일" 원칙, analysis_team risk 리포트 2026-11-28_2318
+                # 발견점 #3, 구체적 제안 #3, synthesizer Top3 #2).
+                "calmar_ratio": pf.calmar_like_score(prices),
                 # 장기 성과 저하가 "신호 품질 문제"인지 "수수료 누적 문제"인지
                 # 구분할 지표가 없었다(analysis_team risk 리포트 2026-11-23_0117
                 # 발견점 #4, synthesizer Top3 #2 — portfolio.py의

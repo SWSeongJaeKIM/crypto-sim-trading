@@ -401,6 +401,19 @@ class Portfolio:
         tv = self.total_value_krw(current_prices_krw)
         return (tv / self.initial_capital_krw - 1.0) * 100
 
+    def calmar_like_score(self, current_prices_krw: dict[str, float]) -> float:
+        """pnl_pct() / max(max_drawdown_pct, 1.0)로 계산하는 Calmar 비율 유사
+        지표 — 이미 저장돼 있는 두 필드(pnl_pct, max_drawdown_pct)만으로 즉시
+        계산하는 조회 전용 메서드라 DB 마이그레이션이 필요 없다. 단순 수익률만
+        보면 변동성 큰 코인에 우연히 베팅이 몰린 전략이 "최고 조건식"처럼
+        보일 수 있어, 낙폭 대비 수익을 같이 관측할 수 있게 한다 (analysis_team
+        risk 리포트 2026-11-28_2318 발견점 #3, 구체적 제안 #3, synthesizer
+        Top3 #2). 매매 판단(진입/청산/베팅비율/손절)에는 전혀 영향을 주지
+        않는 순수 관측 지표다. max_drawdown_pct가 아직 0에 가까운 초기/reset
+        구간에서는 분모를 1.0으로 바닥을 둬 값이 비정상적으로 커지는 것을
+        막는다(표본이 적어 노이즈가 클 수 있으니 해석 시 참고)."""
+        return self.pnl_pct(current_prices_krw) / max(self.max_drawdown_pct, 1.0)
+
     def update_drawdown(self, total_value_krw: float) -> float:
         """현재 평가금액(호출한 쪽이 total_value_krw()로 이미 계산해둔 값을
         그대로 넘긴다 — 여기서 다시 계산하지 않음)을 기준으로 peak_value_krw를
