@@ -488,11 +488,22 @@ def run_one_cycle(conn) -> float | None:
     # 코인을 바로 아래 missing_coins 경로(쓰로틀 경고 + 다음 사이클 자동
     # 재시도)로 그대로 흘려보낸다 (analysis_team execution 리포트
     # 2026-11-22_2318 발견점 #2, synthesizer Top3 #1).
-    prices_krw = {
-        coin: float(df["close"].iloc[-1])
-        for coin, df in candles.items()
-        if len(df) and pd.notna(df["close"].iloc[-1]) and df["close"].iloc[-1] > 0
-    }
+    # 위 pd.notna()/>0 필터는 "값이 이상해서 걸러지는" 경우만 잡는다 — Upbit이
+    # 컬럼 타입 자체를 바꾸거나(예: close가 문자열로 옴) 캔들 구조가 예상과
+    # 달라지는 경우는 float()/비교 연산 자체에서 예외가 나서, 기존 컴프리헨션
+    # 방식으로는 그 예외가 run_one_cycle() 밖(main()의 최상위 except)까지
+    # 전파돼 "코인 1개 이상값"이 "이번 사이클 전체(6코인×5전략×2포트폴리오)
+    # 스킵"으로 번졌다. 전략 루프(아래)에 이미 있는 "코인별 예외 격리" 원칙을
+    # 이 전처리 구간까지 확장해, 문제가 된 코인만 missing_coins 경로로 자연
+    # 스킵되게 한다 (analysis_team execution 리포트 2026-11-28_2221 발견점 #1,
+    # synthesizer Top3 #2).
+    prices_krw = {}
+    for coin, df in candles.items():
+        try:
+            if len(df) and pd.notna(df["close"].iloc[-1]) and df["close"].iloc[-1] > 0:
+                prices_krw[coin] = float(df["close"].iloc[-1])
+        except Exception as e:
+            log.warning(f"[{coin}] 가격 추출 실패, 이 코인만 이번 사이클 제외: {e}")
 
     # 코인 중 일부만 이번 사이클 가격 데이터가 없으면(수집 실패 등), 그
     # 코인의 신호 계산과 손절체크가 모두 조용히 스킵된다 — 다음 사이클(최대
@@ -518,20 +529,30 @@ def run_one_cycle(conn) -> float | None:
     now_kst_naive = (datetime.now(timezone.utc) + timedelta(hours=9)).replace(tzinfo=None)
     now_mono = time.monotonic()
     for coin, df in candles.items():
-        if not len(df):
-            continue
-        last_open_time = df["open_time"].iloc[-1]
-        staleness_sec = (now_kst_naive - last_open_time).total_seconds()
-        if staleness_sec >= _CANDLE_STALENESS_WARN_SEC:
-            last_logged = _warned_stale_candle.get(coin)
-            if last_logged is None or (now_mono - last_logged) >= _STALE_CANDLE_LOG_INTERVAL_SEC:
-                log.warning(f"[{coin}] 최신 캔들이 {staleness_sec:.0f}초 전 데이터(open_time="
-                             f"{last_open_time}) — Upbit 응답이 지연/캐시됐을 수 있음, 오래된 "
-                             f"가격으로 매매가 계속될 수 있음 (같은 코인은 "
-                             f"{_STALE_CANDLE_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
-                _warned_stale_candle[coin] = now_mono
-        else:
-            _warned_stale_candle.pop(coin, None)  # 복구됐으니 다음에 다시 지연되면 즉시 경고
+        # 루프 본문 전체를 코인별 try/except로 감싼다 — open_time 컬럼 타입이
+        # 예상과 다르거나(예: tz-aware로 들어옴) 연산 중 예외가 나면, 감싸지
+        # 않았을 때 이 for문 전체(나머지 코인 포함)가 중단되고 그 예외가 결국
+        # run_one_cycle() 밖까지 전파될 수 있었다. 위 prices_krw 추출부와 같은
+        # 원칙으로 코인 하나의 예외가 나머지 코인의 신선도 체크를 막지 않게
+        # 격리한다 (analysis_team execution 리포트 2026-11-28_2221 발견점 #1,
+        # synthesizer Top3 #2).
+        try:
+            if not len(df):
+                continue
+            last_open_time = df["open_time"].iloc[-1]
+            staleness_sec = (now_kst_naive - last_open_time).total_seconds()
+            if staleness_sec >= _CANDLE_STALENESS_WARN_SEC:
+                last_logged = _warned_stale_candle.get(coin)
+                if last_logged is None or (now_mono - last_logged) >= _STALE_CANDLE_LOG_INTERVAL_SEC:
+                    log.warning(f"[{coin}] 최신 캔들이 {staleness_sec:.0f}초 전 데이터(open_time="
+                                 f"{last_open_time}) — Upbit 응답이 지연/캐시됐을 수 있음, 오래된 "
+                                 f"가격으로 매매가 계속될 수 있음 (같은 코인은 "
+                                 f"{_STALE_CANDLE_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
+                    _warned_stale_candle[coin] = now_mono
+            else:
+                _warned_stale_candle.pop(coin, None)  # 복구됐으니 다음에 다시 지연되면 즉시 경고
+        except Exception as e:
+            log.warning(f"[{coin}] 캔들 신선도 체크 실패, 이 코인만 건너뜀: {e}")
 
     # 지난 사이클에 LSTM이 냈던 예측들을 이번 사이클의 실제가로 확정 (적중여부 계산)
     # try/except로 감싼다 (analysis_team execution 리포트 2026-11-21_2320 제안):
