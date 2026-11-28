@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-11-28_2118",
+  "generated_at": "2026-11-28_2221",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_execution.md",
-      "summary": "main_loop.py/data_fetcher.py의 예외처리·레이트리밋 대응·사이클 타이밍 설계는 이미 매우 성숙하며(과거 analysis_team 지적사항 수십 건이 주석과 함께 반영돼 있음), data_fetcher.py의 \"네트워크 실패 시 캐시 폴백\" 경로 한 곳에서만 날짜 컷"
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_execution.md",
+      "summary": "main_loop.py/data_fetcher.py는 이미 수많은 라운드의 리뷰를 거쳐 예외 격리·쓰로틀 로깅·사이클 드리프트 보정·레이트리밋 공유가 매우 촘촘하게 구현돼 있으며, 구조적으로 큰 결함은 없다 — 다만 전략 루프에만 있는 \"코인별 예외 격리\" 원칙이 그 앞단 전처리 구간에"
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_lstm.md",
-      "summary": "피처·구조·파인튜닝 로직은 전반적으로 탄탄하게 설계·보완되어 있고(과거 리포트 지적사항 다수 반영 완료), 남은 개선 여지는 피처 다양성(코인 간 동조화, 시간대성)과 소규모 정규화 디테일(NEUTRAL_BAND, 드롭아웃) 정도다."
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_lstm.md",
+      "summary": "피처·구조·파인튜닝·재학습 주기 설계는 이미 여러 라운드의 개선을 거쳐 탄탄하며, 남은 개선 여지는 \"이미 수집된 high/low를 피처로 안 쓰는 점\"과 \"코인 간 동조화 정보 부재\" 정도다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_risk.md",
-      "summary": "TRADE_FRACTION은 실제로는 고정 50%가 아니라 확신도 기반 10~90%이며 코인 슬롯(전체 자본의 1/6) 단위로만 적용돼 집중 리스크가 이미 제한되어 있고, \"물타기형 손절 밀림\"과 드로다운/수수료 지표 부재는 과거 리포트(2026-11-22 risk 등)에서 지적된 뒤 "
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_risk.md",
+      "summary": "TRADE_FRACTION과 숏 레버리지 정규화, 손절 기준점(첫 진입가 고정)은 이전 리포트에서 지적된 물타기 리스크를 이미 상당 부분 제거해 둔 상태이며 구조적으로 양호하다. 다만 ①손절선에 걸리기 전까지 \"진행 중인 손실 포지션\"에 대한 추가매수를 막는 장치가 없고, ②코인별 균등"
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_storage.md",
-      "summary": "스키마/인덱스, append-only 테이블 보관주기, main_loop-dashboard 동시성 세 가지는 이미 여러 차례의 analysis_team 리뷰를 거쳐 구체적으로 해결돼 있고(주석에 근거 명시), 실질적으로 남은 이슈는 portfolios의 합성 키 설계 하나다."
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_storage.md",
+      "summary": "스키마/인덱스/보관주기(retention)/동시성 설계는 이미 성숙한 상태이며, 유일하게 남은 구체적 문제는 `/api/verify` 라우트가 `/api/data`에 적용된 일관성 읽기(consistent_read) 패턴을 놓치고 있다는 점이다."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_strategy.md",
-      "summary": "4개 조건식 모두 종가(close)만 보고 거래량을 전혀 쓰지 않으며, 파라미터는 일봉 교과서 기본값을 그대로 쓰고 있어(코드 주석에도 이미 인지되어 있음) 1분봉 스캘핑 환경에서는 신호 품질 검증과 거래량 필터 추가가 가장 시급하다."
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_strategy.md",
+      "summary": "4개 조건식 중 3개(ma_cross_rsi·macd_momentum·trend_follow)가 사실상 같은 \"단/장기 이동평균 교차\" 신호를 변주한 것이라 상관관계가 높고, 4개 전략 모두 OHLCV 중 volume을 전혀 쓰지 않아 저유동성 구간의 가짜 돌파에 취약하다. 파라미터가 "
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-11-28_2118",
-      "path": "analysis_team/reports/2026-11-28_2118_synthesizer.md",
-      "summary": "1. **data_fetcher.py 캐시 폴백 cutoff 필터 적용 + 경고 로그 (execution)** — 네트워크 장애 시 90일 컷오프가 조용히 깨져 학습 데이터 창이 무한정 넓어지는 구조적 결함. 수정 범위가 좁고(674~693행 근처) 로직도 명확해 구현 난이도가 가장 낮"
+      "timestamp": "2026-11-28_2221",
+      "path": "analysis_team/reports/2026-11-28_2221_synthesizer.md",
+      "summary": "1. **`/api/verify`에 `consistent_read=True` 적용** (storage) — `dashboard.py` 802행, 한 줄 수정으로 끝나는 최소 난이도 변경인데, 사이클 커밋(main_loop 703~709행)과 겹쳐 발생하는 \"불일치\" 오탐을 바로 제거한다"
     }
   }
 }
