@@ -387,6 +387,27 @@ def get_finetune_chain_length(coin: str) -> int:
 _loaded_models: dict[str, LSTMClassifier] = {}
 
 
+def can_load_model(coin: str) -> bool:
+    """모델 파일이 "존재"하는 것과 "로드 가능"한 것은 다르다 — 0바이트나
+    저장 도중 중단된 손상 .pt 파일은 Path.exists()는 통과하지만
+    torch.load()/load_state_dict()에서 예외가 난다. main_loop.py가 시작 시
+    "최초 학습이 필요한 코인"을 exists()만으로 고르면, 손상 파일을 가진
+    코인은 그 체크를 통과해버려 영원히 최초 학습 대상에서 빠지고 사이클마다
+    반복 예외(쓰로틀 처리됨)로만 조용히 계속 실패한다 (analysis_team
+    execution 리포트 2026-11-28_2318 발견점 #3, 구체적 제안 #3, synthesizer
+    Top3 #1). _load_model()과 완전히 같은 경로로 실제 로드를 시도해 성공하면
+    캐시를 그대로 재사용하고(중복 로드 없음), 실패하면 캐시에 남기지 않고
+    False만 반환한다 — 학습/추론 로직 자체는 전혀 바꾸지 않는다."""
+    path = MODEL_DIR / f"{coin}_lstm.pt"
+    if not path.exists():
+        return False
+    try:
+        return _load_model(coin) is not None
+    except Exception:
+        _loaded_models.pop(coin, None)
+        return False
+
+
 def _load_model(coin: str) -> LSTMClassifier | None:
     """추론용 모델은 의도적으로 항상 CPU에 둔다. predict_proba는 매분,
     시퀀스 1개짜리 forward pass만 하는 가벼운 연산이라, 매번 CPU<->GPU로

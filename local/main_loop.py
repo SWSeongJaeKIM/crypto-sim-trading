@@ -992,9 +992,15 @@ def main():
     # 코인별로 결손을 확인해, 하나라도 없으면 (retrain_lstm()이 COINS 전체를
     # 다시 학습하므로) 최초 학습을 수행한다 (analysis_team execution 리포트
     # 2026-11-16_1718 제안).
-    missing_models = [c for c in COINS if not (lstm_model.MODEL_DIR / f"{c}_lstm.pt").exists()]
+    # exists()만 보면 0바이트/손상된 .pt 파일도 "있음"으로 통과해버려, 그
+    # 코인은 최초 학습 대상에서 영구히 빠지고 사이클마다 반복 예외(쓰로틀
+    # 처리됨)로만 계속 조용히 실패했다. can_load_model()이 실제 로드까지
+    # 시도해 손상 파일도 "없는 것과 동일하게" 최초 학습 대상에 포함시킨다
+    # (analysis_team execution 리포트 2026-11-28_2318 발견점 #3, 구체적 제안
+    # #3, synthesizer Top3 #1).
+    missing_models = [c for c in COINS if not lstm_model.can_load_model(c)]
     if missing_models:
-        log.info(f"저장된 LSTM 모델이 없는 코인: {missing_models} — 최초 학습을 먼저 수행합니다 (몇 분 걸릴 수 있음)...")
+        log.info(f"저장된 LSTM 모델이 없거나 로드 불가(손상)한 코인: {missing_models} — 최초 학습을 먼저 수행합니다 (몇 분 걸릴 수 있음)...")
         global _in_retrain, _retrain_backoff_until
         _in_retrain = True
         try:
