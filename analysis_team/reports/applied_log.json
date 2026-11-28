@@ -3342,5 +3342,53 @@
         "decision": "skipped",
         "reason": "구체적인 운영 코드 수정안이 아니라 탐색/진단 스크립트 작성 과제이고, 그 결과로 이어질 수 있는 후속 조치(전략 통합/가중치 차별화)는 전략 로스터 구성을 바꾸는 매매 핵심 판단이라 코드 리뷰만으로 반영 여부를 정할 수 없다. 2026-11-23_0418 회차에서 동일 성격의 진단 제안이 같은 이유로 보류된 것과 일관되게 이번에도 반영하지 않는다.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "/api/verify 라우트가 storage.connect()를 consistent_read=True 없이 호출해, main_loop.py의 사이클 커밋(703~709행)과 analyze_key()의 순차 SELECT(portfolios -> trades)가 겹치면 \"불일치\" 오탐이 날 수 있음 — dashboard.py 802행 한 줄 수정 (storage 발견점 #1, 구체적 제안, synthesizer Top3 #1)",
+        "role": "storage",
+        "decision": "applied",
+        "reason": "/api/data(827행)에 이미 적용돼 검증된 동일 패턴(consistent_read=True)을 그대로 복사하는 한 줄 변경으로, 스키마/데이터 변경이 전혀 없고 매매 판단에도 영향 없다. storage.connect()의 consistent_read 옵션이 BEGIN DEFERRED로 하나의 WAL 스냅샷을 고정한다는 기존 구현(storage.py)을 코드 리뷰만으로 확인했고, 효과(두 SELECT가 같은 스냅샷을 보게 됨)가 명확해 반영 기준을 전부 만족한다.",
+        "commit": "a009514"
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "main_loop.py의 prices_krw 딕셔너리 컴프리헨션과 캔들 신선도(staleness) 체크 for문이 코인별 예외 격리 없이 실행돼, Upbit 응답 이상(타입 불일치 등)이 코인 1개가 아니라 사이클 전체(6코인x5전략x2포트폴리오)를 스킵시킬 수 있음 — 491~534행을 전략 루프와 동일한 코인별 try/except 패턴으로 변경 (execution 발견점 #1, 구체적 제안, synthesizer Top3 #2)",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "전략 루프(589~651행)에 이미 있는 \"코인별 예외 격리\" 원칙을 전처리 구간까지 일관되게 확장하는 순수 방어 코드로, 매매 판단/스키마/데이터에는 영향이 없다. 문제가 된 코인은 기존 missing_coins/staleness 스킵 경로로 자연스럽게 흡수되어 동작이 기존과 동일하게 유지된다는 것을 코드 리뷰로 확인했고, 독립 시뮬레이션 스크립트(malformed close 값, 누락된 open_time 컬럼 2가지 케이스)로 한 코인의 예외가 나머지 코인 처리를 막지 않고 정상적으로 격리/로깅됨을 검증했다.",
+        "commit": "06eaa2d"
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "portfolio.py apply_buy_signal(280행 부근)에 \"손절 전까지 손실 중인 포지션엔 추가매수 보류\" 가드 추가 (risk 발견점 #1, 구체적 제안)",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "진입 조건(언제 추가매수를 할지)을 바꾸는 매매 핵심 판단이라 판단 기준 2번(효과가 코드 리뷰만으로 명백히 검증 가능한 경우에만 반영) 적용 대상이다. risk 리포트 자신도 트레이드오프에서 \"전략이 의도적으로 하락 중 분할매수를 하는 조건식이라면 이 변경이 그 전략의 성과를 왜곡할 수 있어 변경 전후 성과를 비교해봐야 한다\"고 명시해, 효과 검증에 실제 운영 데이터(백테스트/실거래 손익)가 필요함을 자인했다. 코드 리뷰만으로 반영 여부를 정할 수 없어 보류하고, 사람이 백테스트 후 직접 판단하도록 리포트에만 남긴다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "lstm_model.py FEATURE_COLS에 hl_range=(high-low)/close 변동폭 피처 추가 (lstm 발견점 #2, 구체적 제안 #1)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "lstm 리포트 자신의 트레이드오프 설명대로, N_FEATURES가 바뀌면 기존 저장된 {coin}_lstm.pt를 load_state_dict로 이어받을 수 없어(shape mismatch) 6개 코인 전체 모델을 finetune=False로 강제 전체 재학습해야 한다. 이는 판단 기준 3번(기존 동작을 깨뜨릴 위험이 낮을 것)에 어긋나는 운영 중단급 변경이고, 추가된 피처가 실제로 예측 정확도를 개선하는지도 운영 데이터(val_accuracy 추이)로만 확인 가능해 판단 기준 2번도 만족하지 못한다. synthesizer도 이 제안을 \"당장 착수하기엔 비용이 더 크다\"며 이번 회차 Top3에서 제외했다 — 다음에 사람이 재학습 비용을 감안해 직접 판단할 것.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "strategies.py의 MACrossRSIStrategy(long_window=26)와 MACDStrategy(slow=26) 윈도우를 분리해(예: slow=34) 두 추세추종 전략의 신호 상관관계를 낮춤 (strategy 발견점 #1, 구체적 제안)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(진입/청산 신호를 결정하는 임계값)을 바꾸는 변경이다. strategy 리포트 자신이 트레이드오프에서 \"반드시 별도 백테스트로 신호 빈도·손익 변화를 먼저 확인해야 한다\"고 명시했고, 이는 운영 데이터(백테스트 결과)를 봐야 판단 가능하다는 뜻이라 판단 기준 2번을 만족하지 못한다. 코드 리뷰만으로 반영하지 않고 리포트에 남겨 사람이 백테스트 후 판단하도록 한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-28_2221",
+        "proposal": "BollingerRSIStrategy/TrendFollowStrategy의 signal()·signal_series()에 최소 거래량 필터(volume 기반) 추가해 저유동성 가짜 돌파 차단 (strategy 발견점 #2, 구체적 제안)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(진입 신호 발생 조건)을 바꾸는 변경이다. strategy 리포트 자신이 트레이드오프에서 거래량 필터 임계값이 알트코인 매매 기회를 과도하게 줄일 수 있다고 경고했고, 실제 손익 효과는 백테스트/운영 데이터로만 확인 가능해 판단 기준 2번을 만족하지 못한다. 또한 synthesizer가 이 제안과 risk의 추가매수 가드를 동시 적용하면 매매 빈도가 과도하게 줄어들 위험을 지적하며 \"하나씩 넣어 효과를 분리 측정\"을 권고한 점도 당장 자동 반영하지 않을 추가 근거다. 리포트에 남겨 사람이 백테스트 후 판단하도록 한다.",
+        "commit": null
     }
 ]
