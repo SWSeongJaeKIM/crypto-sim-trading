@@ -3782,5 +3782,85 @@
         "decision": "skipped",
         "reason": "리포트 스스로 '과소적합이라 단정하기보다 검증해볼 가치가 있는 지점' 정도로 평가하고, 모델 용량 확대가 오히려 노이즈 과적합 위험을 키울 수 있다고 명시함. 실제 효과는 운영 데이터(val_accuracy_confident 추이)로만 판단 가능해 코드 리뷰만으로 반영 여부를 결정할 수 없어 보류.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "retrain_lstm()에서 any_trained=True일 때 storage.set_meta('last_lstm_train', ...) 호출에 try/except 추가 (메타 저장 실패해도 any_trained=True는 그대로 반환)",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "코드 리뷰만으로 효과가 명백한 버그 수정. 같은 함수 안 add_model_training() 저장은 이미 try/except로 보호돼 있는데 이 블록만 빠져 있었음 — 동일 패턴으로 통일. 학습 성공을 '전체 실패'로 오인해 불필요한 백오프/90일 재수집·재학습 중복을 유발하는 경로를 제거하며, 매매/학습 로직 자체는 건드리지 않음. 합성 데이터로 '메타 저장 실패 시 예외가 밖으로 전파되지 않고 any_trained=True가 유지됨'을 검증함.",
+        "commit": "d2c2751"
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "LSTMClassifier에 dropout(0.1), Adam optimizer에 weight_decay(1e-5) 추가 (모델 정규화 안전장치)",
+        "role": "lstm (synthesizer Top3 #3)",
+        "decision": "applied",
+        "reason": "매매 핵심 판단(진입/청산 조건, 임계값, 베팅 비율, 레버리지, 손절 기준)이 아니라 모델 학습 하이퍼파라미터 변경이며, 기존 VAL_ACC_ROLLBACK_THRESHOLD(val_accuracy_confident 기준) 자동 롤백 안전장치가 부작용을 걸러줌. 다만 원래 제안대로 dropout을 head의 nn.Sequential 안에 넣으면 뒤따르는 Linear들의 state_dict 키 인덱스가 밀려(head.0/head.2 -> head.1/head.3) 사용자 PC에 이미 저장된 .pt 체크포인트의 load_state_dict가 키 불일치로 깨지는 문제를 리뷰 중 발견 — dropout을 head 밖 별도 속성(self.dropout)으로 옮겨 head의 키 이름을 그대로 유지하도록 수정했다. 기존 체크포인트 round-trip 로드, train/eval dropout on/off 결정성, 실제 train_model->finetune(기존 체크포인트 이어학습)->predict_proba 전체 경로를 합성 데이터로 시뮬레이션해 검증함.",
+        "commit": "a38bee9"
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "손절/강제청산 직후 같은 사이클(또는 1~2사이클) 재진입을 막는 쿨다운(CoinSlot.last_exit_cycle) 도입",
+        "role": "risk (synthesizer Top3 #2)",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(재진입 조건)을 바꾸는 제안. 리포트 스스로 '쿨다운 길이를 너무 길게 잡으면 전략 반응성을 해칠 수 있다'며 짧은 값부터 시작을 권하지만, 실제로 손절 후 즉시 재진입이 순손실인지 추세반전 포착 기회인지는 코드 리뷰만으로 명백히 검증 불가 — 실거래 손익/과거 손절-재진입 시퀀스 데이터를 봐야 판단 가능한 영역이라 판단 기준 2번에 따라 반영하지 않음. 다음에 사람이 stop_loss_counts_by_coin 등 운영 로그와 함께 직접 판단 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "LSTM 피처에 ref_ret(대표 코인 예: BTC의 1분 수익률) 추가 (교차 코인 피처)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 자체가 '효과가 기대되지만 백테스트 필요, 바로 적용은 비권장'이라고 명시함 (synthesizer도 이 이유로 Top3에서 제외). 피처 차원 증가가 이미 얇은 edge(val_accuracy 54~62%)에 노이즈를 더할 위험도 있어 운영 데이터 기반 재검증 선행 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "코인별 변동성 차이를 반영해 STOP_LOSS_PCT(현재 0.08 균일)를 코인별 dict로 차등화",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "리포트가 '지금은 데이터 미확인 상태이므로 변경 보류 권장'이라고 명시 — stop_loss_counts_by_coin 로그를 1~2주 더 관측해 특정 코인 쏠림이 실제로 유의한지 운영 데이터로 확인한 뒤 판단해야 하는 영역.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "trades 테이블의 idx_trades_reason(reason) 단일 컬럼 인덱스를 idx_trades_reason_time(reason, timestamp) 복합 인덱스로 교체",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트가 '당장은 문제 없음, 지금 적용은 권하지 않음 — trades 행 수가 수백만 건 단위로 커지는 시점에 재검토'라고 명시. 현재 규모에서는 매 INSERT마다 인덱스 유지 비용만 늘어 이득보다 비용이 큼.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "portfolios 테이블의 합성키('strategy__variant')를 복합 PK(strategy, variant)로 전환",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "코드 자체에 이미 TODO로 '마이그레이션 비용 대비 지금 이득이 작다'고 기록돼 있고 리포트도 이 판단에 동의함. trades/snapshots/slot_values까지 영향 범위가 넓은 스키마 마이그레이션으로, 운영 중단/기존 데이터 변환이 필요한 변경이라 판단 기준 4번(스키마 마이그레이션 제외)에 해당 — 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "추세추종 전략 3종(ma_cross_rsi/macd_momentum/trend_follow)의 신호 상관관계가 높음 — 동시 진입 시 베팅 크기 축소 로직을 learner.py 쪽에 추가",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(베팅 비율)을 바꾸는 제안이며, 리포트 스스로도 '상관관계 높음=신호 약화가 항상 옳은 가정은 아니다'라며 진짜 강한 추세일 때 수익을 희생할 위험을 지적함 — 효과가 백테스트/실거래 데이터를 봐야 검증 가능한 영역이라 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "strategies.py 4개 조건식에 거래량 필터(volume_floor_ok) 추가 — 저거래량 구간의 가짜 신호 억제",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트 자체가 '실제 백테스트로 임계값을 검증해야 하므로 바로 적용하기보다 제안 사항으로 남겨두는 것을 권장'이라고 명시. 진입 조건 자체를 바꾸는 변경이라 효과가 운영 데이터 없이는 검증 불가.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0318",
+        "proposal": "trend_follow()의 crossed_up/crossed_down이 band를 ma_now 기준으로만 계산 — ma_prev 시점 band(band_prev)를 따로 써서 논리적 일관성 수정",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트는 '실제 영향 거의 없음'이라고 평가했지만, crossed_up/down은 trend_follow 전략의 진입/청산 신호를 직접 계산하는 로직이라 판단 기준 2번(매매 핵심 판단)에 해당하는 변경으로 보수적으로 분류. 영향이 미미하다는 평가 자체도 코드 리뷰 기반 추정이라 자동 반영 기준을 충족한다고 보기 애매해, 다음에 사람이 직접 판단하도록 남김.",
+        "commit": null
     }
 ]
