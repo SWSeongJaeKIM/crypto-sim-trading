@@ -96,6 +96,21 @@ _warned_count_clamp_lock = threading.Lock()
 _warned_cache_fallback: dict[str, float] = {}
 _warned_cache_fallback_lock = threading.Lock()
 
+# fetch_minute_history()의 페이지네이션 종료 조건(`oldest_time <=
+# effective_cutoff or len(raw) < 200`)은 "목표 기간(effective_cutoff)에 아직
+# 도달하지 못했는데 count=200보다 적은 캔들만 받은" 경우를 "목표 도달로 정상
+# 종료"한 경우와 구분하지 않고 조용히 같은 길로 보냈다. COINS는 모두 상장된
+# 지 오래라 이 조회 구간(14~90일) 안에서 "상장 초기라 더 받을 데이터가 없는"
+# 상황은 사실상 없으므로, 이 분기가 걸리면 거의 항상 Upbit의 일시적 응답
+# 결손이다. 그런데도 다른 종료 분기(실패 후 부분반환/stuck/max_pages 도달)와
+# 달리 로그가 전혀 없어 이 상태를 조용히 "정상 완료"로 반환해 학습 데이터
+# 창이 모르게 짧아질 수 있었다 (analysis_team execution 리포트
+# 2026-11-29_0018 발견점 #1, synthesizer Top3 #1). 매매/학습 로직(is_partial
+# 반환값)은 그대로 두고 관측용 경고만 남긴다 — 다른 쓰로틀들과 동일한 코인별
+# 1시간 패턴.
+_warned_short_page_before_cutoff: dict[str, float] = {}
+_warned_short_page_before_cutoff_lock = threading.Lock()
+
 
 def _log_fetch_exception(log_prefix: str, coin: str, e: Exception) -> None:
     """실패마다 log.exception(전체 스택트레이스)을 남기는 대신, 같은
@@ -413,6 +428,24 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
         to_param = new_to_param
 
         if oldest_time <= effective_cutoff or len(raw) < 200:
+            if oldest_time > effective_cutoff and len(raw) < 200:
+                # 목표(effective_cutoff) 도달 전인데 count=200 미만 응답을 받아
+                # 멈춘 경우만 별도로 경고한다 — 코인별 1시간에 1회만.
+                now_mono = time.monotonic()
+                with _warned_short_page_before_cutoff_lock:
+                    last_warned = _warned_short_page_before_cutoff.get(market)
+                    should_warn = (
+                        last_warned is None
+                        or (now_mono - last_warned) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                    )
+                    if should_warn:
+                        _warned_short_page_before_cutoff[market] = now_mono
+                if should_warn:
+                    log.warning(
+                        f"{market} 페이지 {page_idx}에서 count=200 미만({len(raw)}개) 응답 — "
+                        f"목표({effective_cutoff}) 도달 전이라 상장 초기가 아니면 "
+                        f"일시적 응답 결손일 수 있음"
+                    )
             break
         if rate_limiter is None:
             time.sleep(sleep_sec)
