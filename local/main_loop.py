@@ -1555,6 +1555,18 @@ def main():
                     # 조회뿐이라 매매/학습 로직에는 영향 없음 (analysis_team storage
                     # 리포트 2026-11-29_0018 발견점 #1, synthesizer Top3 #2).
                     _freelist_count = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                    # trades는 1차 원장이라 prune 대상이 아니라 영구 누적되는데,
+                    # 지금까지는 db_file_size_mb()(전체 파일 크기, MB)만 추세로
+                    # 남아 다른 prune 대상 외 테이블(trading.db 자체의 WAL/freelist
+                    # 등) 증가와 섞여 보였다. trades는 삭제 대상이 아니므로 "파일
+                    # 크기"보다 "행 수 증가율"이 향후 아카이빙 여부를 사람이
+                    # 판단할 근거로 더 직접적이다. COUNT(*)가 테이블이 커지면
+                    # 가벼운 쿼리가 아니라는 점(storage.trades_row_count()
+                    # docstring)은 이미 알려져 있지만, 매 사이클이 아니라 지금처럼
+                    # 하루 1회 prune 시점에만 호출하므로 그 트레이드오프가 문제되지
+                    # 않는다 (analysis_team storage 리포트 2026-11-29_1818 구체적
+                    # 제안, synthesizer 참고).
+                    _trades_row_count = storage.trades_row_count(conn)
                     storage.set_meta(conn, "last_predictions_prune", {
                         "date": today_str,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1581,7 +1593,9 @@ def main():
                 log.info(f"trading.db 크기: {storage.db_file_size_mb():.1f}MB (trades 등 "
                          f"prune 대상 외 테이블 포함 전체 파일 크기), freelist_count={_freelist_count} "
                          f"(재사용 가능한 빈 페이지 수 — 파일 크기가 그대로여도 이 값이 늘었다면 "
-                         f"prune으로 지워진 공간이 freelist로 회수된 것)")
+                         f"prune으로 지워진 공간이 freelist로 회수된 것), "
+                         f"trades_row_count={_trades_row_count} (1차 원장, prune 대상 아님 — "
+                         f"행 수 증가 추세로 향후 아카이빙 필요 여부 판단용)")
                 # 60초 주기 드리프트 경고(CYCLE_ELAPSED_WARN_THRESHOLD_SEC)는 prune 사이클을
                 # 의도적으로 제외하므로, prune 자체가 느려지는 상황은 별도 경고로 남긴다.
                 if _prune_elapsed > PRUNE_ELAPSED_WARN_THRESHOLD_SEC:
