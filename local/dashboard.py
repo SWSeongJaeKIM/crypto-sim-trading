@@ -912,7 +912,7 @@ async function loadLiveStatus() {
       balanceEl.innerHTML = `<span style="color:#9aa0a6;">API 키를 설정하면 실제 잔고가 여기 표시됩니다.</span>`;
     }
 
-    logEl.textContent = (d.recent_log && d.recent_log.length) ? d.recent_log.join('\n') : '(아직 로그 없음)';
+    logEl.textContent = (d.recent_log && d.recent_log.length) ? d.recent_log.join(String.fromCharCode(10)) : '(아직 로그 없음)';
   } catch (e) {
     runStatusEl.innerText = '상태 조회 실패';
   }
