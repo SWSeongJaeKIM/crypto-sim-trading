@@ -1113,7 +1113,14 @@ def _retrain_stop_loss_guard() -> None:
     run_one_cycle()의 신호 계산/거래 집계 등은 전혀 하지 않고, 모든 전략x모드
     포트폴리오에 대해 지금 들고 있는 포지션의 손절선 이탈 여부만 본다."""
     try:
-        prices_krw = data_fetcher.fetch_all_latest_prices()
+        # 기본 timeout/retries(10/3) 대신 완화된 값을 준다 — 이 가드는 "보조적
+        # 선택적 체크"라 일시적 네트워크 지연에 조금 더 취약해져 "이번엔 체크
+        # 못 함"으로 넘어가는 횟수가 늘 수 있지만, 매매 판단 로직 자체에는
+        # 영향이 없다(analysis_team execution 리포트 2026-11-29_1818
+        # 리스크/트레이드오프). fetch_all_latest_prices()가 내부적으로
+        # ThreadPoolExecutor로 6코인을 동시 호출하도록 바뀌어 순차 누적 지연도
+        # 함께 제거된다.
+        prices_krw = data_fetcher.fetch_all_latest_prices(timeout=5, retries=2)
     except Exception as e:
         log.warning(f"[재학습 중 손절가드] 현재가 재조회 실패(무시하고 재학습 계속): {e}")
         return

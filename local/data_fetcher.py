@@ -845,13 +845,30 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
     return {coin: result[coin] for coin in COINS if coin in result}
 
 
-def fetch_all_latest_prices() -> dict[str, float]:
+def fetch_all_latest_prices(timeout: int = 10, retries: int = 3) -> dict[str, float]:
+    """6대 코인의 현재가(ticker API 1회 호출/코인)를 받아온다.
+
+    기존에는 fetch_all_latest_candles()와 달리 스레드 병렬화도, timeout/retries
+    오버라이드도 없이 `for coin in COINS:` 순차 루프로 _http_get_json() 기본값
+    (timeout=10, retries=3)을 그대로 썼다. 이 함수의 유일한 호출부인
+    _retrain_stop_loss_guard()(main_loop.py)는 재학습 중 손절/강제청산만 보조로
+    재확인하는 용도라, Upbit 응답이 느려지는 상황(=손절 체크가 가장 필요한
+    상황)에서 코인당 최악 수십 초가 6개 순차로 누적되면 오히려 "재학습 중에도
+    손절 체크 기회를 주자"는 원래 의도와 반대로 그 구간을 더 늘릴 수 있었다
+    (analysis_team execution 리포트 2026-11-29_1818 발견점 #1, synthesizer
+    Top3 #1). ticker API는 호출 1회뿐이라 레이트리미터 없이 동시 호출해도
+    Upbit 부담이 미미해, fetch_all_latest_candles()와 같은 ThreadPoolExecutor
+    병렬화 패턴을 적용하고, 호출부에서 더 짧은 timeout/retries를 줄 수 있도록
+    파라미터를 노출한다. 코인 1개 실패가 나머지를 막지 않는 기존 동작은
+    그대로 유지한다.
+    """
     prices: dict[str, float] = {}
-    for coin in COINS:
+
+    def _fetch_one(coin: str) -> tuple[str, float | None]:
         try:
             url = f"{UPBIT_BASE}/v1/ticker?markets={UPBIT_MARKETS[coin]}"
-            data = _http_get_json(url)
-            prices[coin] = float(data[0]["trade_price"])
+            data = _http_get_json(url, timeout=timeout, retries=retries)
+            return coin, float(data[0]["trade_price"])
         except Exception as e:
             # fetch_all_latest_candles/fetch_all_minute_history와 동일하게,
             # FetchError(네트워크/HTTP 재시도 소진)뿐 아니라 Upbit 응답 형식이
@@ -865,6 +882,13 @@ def fetch_all_latest_prices() -> dict[str, float]:
             # 생겨도 같은 트레이드오프가 적용되게 한다 (analysis_team execution
             # 리포트 2026-11-29_0117 발견점 #2, 구체적 제안).
             _log_fetch_exception(f"[WARN] {coin} 현재가 수집 실패", coin, e)
+            return coin, None
+
+    with ThreadPoolExecutor(max_workers=len(COINS)) as executor:
+        for future in as_completed(executor.submit(_fetch_one, coin) for coin in COINS):
+            coin, price = future.result()
+            if price is not None:
+                prices[coin] = price
     return prices
 
 
