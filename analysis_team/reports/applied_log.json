@@ -3926,5 +3926,93 @@
         "decision": "skipped",
         "reason": "리포트 스스로 '신규 파라미터 추가와 백테스트가 필요한 변경이라 전략팀/백테스트팀과 함께 검증 후 적용 권장'이라고 명시. 매매 핵심 판단(확신도->베팅 비율 산출)을 바꾸는 제안이고, 거래량 데이터 결측/지연 시 정상 변동성 구간에서도 베팅이 과소해질 위험까지 리포트가 지적해 효과가 코드 리뷰만으로 검증 가능하지 않음 — 백테스트 선행 필요.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "data_fetcher.fetch_minute_history()의 페이지네이션 루프에서 응답 필드 접근(oldest[\"candle_date_time_kst\"]/[\"candle_date_time_utc\"])과 루프 종료 후 _parse_minute_df(all_rows) 호출을 FetchError와 동일하게 (KeyError, TypeError, ValueError)까지 잡아, 필드명 변경 등 파싱 실패 시에도 \"이미 80% 이상 모았으면 부분 데이터로 반환\" 경로를 타도록 확장",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "명백한 예외처리 공백(비대칭) 수정이며 매매 판단(진입/청산 조건, 베팅 비율, 손절 기준 등)을 전혀 바꾸지 않음. 충분히 모은 경우만 부분 반환하고(기존 _min_pages_for_partial 기준 그대로), 모자라면 FetchError로 통일해 재전파하므로 기존 호출부(fetch_all_minute_history의 캐시 폴백)의 동작 범위를 넘어서지 않음. 몽키패치로 (1)부분 성공 경로, (2)너무 적게 모은 경우 FetchError 전파, (3)정상 경로 불변, (4)최종 _parse_minute_df 실패 시 FetchError 변환 4개 시나리오를 시뮬레이션해 코드 리뷰만으로 효과를 명확히 검증함.",
+        "commit": "3c14840"
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "BollingerRSIStrategy.signal()/signal_series()에서 변동성이 0에 가까워 upper≈mid≈lower가 되는 경우(price<=lower와 price>=upper가 동시에 참) 기존에는 BUY 분기가 먼저 검사돼 항상 BUY로 편향되던 것을, 명시적으로 HOLD 처리하도록 분기 추가",
+        "role": "strategy (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "진입 조건 분기를 건드리지만 파라미터 재튜닝이나 신규 지표 도입이 아니라 '두 조건이 동시에 참인 모순 상황을 어떻게 처리할지'를 명확히 하는 구조적 버그 수정. 효과(평탄 구간에서의 편향된 매수 신호 제거)가 코드 리뷰/시뮬레이션만으로 명백히 검증 가능해 백테스트가 필요 없고, 한쪽만 터치하는 기존 정상 범위의 동작은 전혀 바꾸지 않음. bollinger()를 몽키패치해 퇴행 상황을 직접 재현해 HOLD 반환을 확인했고, 무작위 가격 시계열(n=200) 전체에서 signal_series()와 signal()을 인덱스별 교차검증해 0건의 불일치(기존 분기 회귀 없음)를 확인함.",
+        "commit": "80323d4"
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "storage.py에 db_file_size_mb()와 동일한 패턴의 trades_row_count(conn) 관측용 헬퍼를 추가해, trades(유일하게 prune 대상이 아닌 1차 원장 append-only 테이블)의 행수를 사람이 숫자로 확인할 수 있게 함",
+        "role": "storage",
+        "decision": "applied",
+        "reason": "순수 추가(새 함수, 호출부 없음)로 기존 스키마/데이터/동작에 전혀 영향 없는 최소 위험 변경. 삭제 정책 자체는 결정하지 않고 관측만 제공하므로 기준 5의 운영데이터 필요 조건과 무관. 임시 DB에 행을 추가해 반환값이 실제 행수와 일치함을 스크립트로 검증함.",
+        "commit": "a924b08"
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "storage.py에 prune_predictions/prune_stale_unresolved_predictions/prune_model_trainings/prune_snapshots/prune_slot_values 5개를 한 번에 호출하는 run_daily_maintenance() 통합 함수를 추가해 '새 prune 함수 추가 시 호출 누락' 위험을 구조적으로 차단",
+        "role": "storage (synthesizer Top3 #3)",
+        "decision": "skipped",
+        "reason": "리포트의 전제(storage.py만으로는 5개 prune 함수가 실제로 호출되는지 확인 불가)를 main_loop.py까지 함께 읽어 직접 검증한 결과, 이미 main_loop.py의 일별 유지보수 블록(1269~1340번째 줄 근처, 'if last_prune_date != today_str:')에서 5개 prune 함수 전부를 한 커넥션 안에서 순서대로 호출하고, 소요시간 로깅·PRUNE_ELAPSED_WARN_THRESHOLD_SEC 경고·last_predictions_prune 메타 기록까지 갖춘 상태임을 확인했다. 즉 리포트가 걱정한 '호출 누락' 위험은 storage.py 단독으로 봤을 때만 성립하고 실제로는 이미 해소되어 있어, 새 통합 함수를 추가해도 main_loop.py를 함께 리팩터링하지 않는 한 실질적 효과가 없고 main_loop.py의 기존 로깅/메타 기록 로직을 옮기는 건 이번 회차의 보수적 기준을 넘는 범위 확대라 적용하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "strategies.py 4개 전략에 거래량(volume) 필터 추가 (저유동성 구간 가짜 신호 억제)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트 스스로 임계값(예: 평균 대비 30%)을 백테스트로 튜닝해야 한다고 명시. 매매 빈도/기회에 직접 영향을 주는 핵심 판단이라 실제 백테스트 없이는 순효과를 코드 리뷰만으로 검증 불가.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "MACrossRSIStrategy.long_window와 MACDStrategy.slow를 서로 다른 값으로 분리해 두 전략 간 상관관계를 낮춤",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '성능에 영향을 주는 변경이므로 백테스트 후 적용'이라고 명시한 매매 핵심 판단(지표 임계값) 변경. 코드 리뷰만으로 순효과 검증 불가.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "lstm_model.build_features()에 hour_sin/hour_cos 세션(시간대) 피처를 FEATURE_COLS에 추가",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "N_FEATURES 변경으로 기존 {coin}_lstm.pt 체크포인트와 호환되지 않아 모든 코인이 finetune_chain_length=0으로 리셋되고 처음부터 재학습해야 함 — 기존 동작을 깨뜨릴 위험이 낮아야 한다는 기준을 충족하지 못함. 또한 피처의 실질 효과(실제 예측 정확도 개선 여부)는 운영 데이터(val_accuracy 추이)를 봐야 판단 가능하다고 리포트 스스로 명시.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "LSTM 피처에 BTC 등 타 코인과의 동시 변동 상관관계 추가",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "입력 차원 변경으로 체크포인트 호환성이 깨지고, 추론 시점에 보조 코인 데이터를 로드/정렬하도록 main_loop.py 데이터 파이프라인까지 함께 바꿔야 해(이 파일 범위 밖) 영향 범위가 크다. 실제 효과도 운영 데이터 확인이 필요하다고 리포트가 명시해 기준 5(위험 낮음, 코드 리뷰만으로 검증 가능)를 충족하지 못함.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "(execution 리포트 발견점 #2, 신규 제안 아님) main_loop.py에서 retrain_lstm()이 동기 호출되어 여러 코인 force_full이 겹치면 최대 7~8분까지 손절/강제청산 체크가 포함된 매매 사이클 전체가 멈추는 구조적 리스크 재확인",
+        "role": "execution",
+        "decision": "skipped",
+        "reason": "리포트 자체가 '새 버그는 아니고 이미 docstring과 여러 과거 리포트가 인지해 실패 시 15분 백오프로 완화한 상태'라고 명시한 구조적 트레이드오프의 재확인일 뿐, 이번 회차의 구체적 코드 변경 제안이 아님. 동기 재학습 구조 자체를 비동기로 바꾸는 건 기존 동작(손절 체크와 재학습의 순서 보장)을 깨뜨릴 위험이 커 이번 회차 기준(보수적 적용)으로는 다룰 수 없고, 다음에 사람이 직접 아키텍처 변경을 판단할 사안으로 남김.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "portfolio.STOP_LOSS_PCT와 main_loop.confidence_to_trade_fraction()을 코인별 변동성에 맞게 분리(코인별 손절%/베팅비율)",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '변경 전에 stop_loss_counts_by_coin() 로그를 2~4주 더 쌓아 코인별 손절 빈도 격차가 실제로 유의미한지 먼저 확인해야 한다(지금은 코드만으로 심각도 판단 불가)'고 명시한, 실제 운영 데이터 확인이 선행돼야 하는 매매 핵심 판단(손절 기준·베팅 비율) 변경. 기준 5를 충족하지 못함.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0517",
+        "proposal": "(risk 리포트 권고, 코드 변경 아님) stop_loss_counts_by_coin()/_stop_loss_dist_stats 로그를 2~4주 더 수집해 코인별 손절 빈도 격차의 유의미성을 판단할 근거 축적",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "코드 변경 제안이 아니라 기존에 이미 쌓이고 있는 로그를 더 수집하자는 권고라 적용/스킵 판단 대상이 아님 — 참고용으로 기록만 남김.",
+        "commit": null
     }
 ]
