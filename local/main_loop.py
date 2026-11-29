@@ -236,6 +236,19 @@ _warned_coin_concentration: dict[tuple[str, str], float] = {}
 _COIN_CONCENTRATION_LOG_INTERVAL_SEC = 3600
 _COIN_CONCENTRATION_WARN_RATIO = 0.4
 
+# 코인 균등(1/6) 자본 배분이어도 "손절 발동 빈도"까지 균등하다는 보장은 없다
+# — 변동성이 큰 코인(예: DOGE)은 동일한 STOP_LOSS_PCT(가격% 기준)를 더
+# 자주/빠르게 건드릴 수 있다. 위 코인 쏠림 경고는 "평가금액 비중"만 보고
+# "코인별 손절 발동 횟수" 차이는 보지 않으므로, 설계 의도(균등 리스크 배분)가
+# 실제로 지켜지는지 확인할 지표가 비어 있었다. storage.stop_loss_counts_by_coin()은
+# 이미 dashboard.py가 쓰는 기존 조회 함수라 새 쿼리/스키마 변경 없이 그대로
+# 재사용하고, run.log에도 1시간마다 같이 남겨 코드를 직접 열어보지 않아도
+# 분포를 알 수 있게 한다 — 손절선/배분 로직은 전혀 건드리지 않는 순수 관측용
+# 추가다 (analysis_team risk 리포트 2026-11-29_0117 발견점 #3, 구체적 제안,
+# synthesizer 2순위).
+_STOP_LOSS_DIST_LOG_INTERVAL_SEC = 3600
+_stop_loss_dist_stats = {"last_logged": None}
+
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
 # 플래그. _handle_sigint가 항상 "이번 사이클 끝나면 정지합니다"라고 출력하면,
@@ -896,6 +909,31 @@ def run_one_cycle(conn) -> float | None:
         _confidence_stats["total"] = 0
         _confidence_stats["near_cap"] = 0
         _confidence_stats["last_logged"] = _now_mono_conf
+
+    # 코인별 손절/강제청산 발생 횟수를 1시간마다 run.log에도 같이 남긴다 —
+    # 코인 균등 배분(1/6)이 "손절 발동 빈도"까지 균등하다는 뜻은 아니라서,
+    # 변동성이 큰 코인에 쏠려 있는지 코드를 직접 열어보지 않고도 확인할 수
+    # 있게 한다. 이미 dashboard.py가 쓰는 조회 함수를 그대로 재사용하는
+    # 순수 관측용 추가라 매매/손절 로직에는 영향 없다 (analysis_team risk
+    # 리포트 2026-11-29_0117 발견점 #3, synthesizer 2순위).
+    _last_logged_sl = _stop_loss_dist_stats["last_logged"]
+    if _last_logged_sl is None:
+        _stop_loss_dist_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_sl) >= _STOP_LOSS_DIST_LOG_INTERVAL_SEC:
+        try:
+            _sl_counts = storage.stop_loss_counts_by_coin(conn, lookback_days=90)
+        except Exception:
+            log.warning("코인별 손절 횟수 집계 조회 실패(무시하고 계속 진행)", exc_info=True)
+            _sl_counts = []
+        if _sl_counts:
+            _sl_breakdown = ", ".join(
+                f"{r['coin']}:손절{r['stop_loss_count']}/강제청산{r['liquidation_count']}"
+                for r in _sl_counts
+            )
+            log.info(f"[코인별 손절 분포 관측] 최근 90일 {_sl_breakdown} — 관측용 집계, "
+                     f"코인별 손절선/배분 조정 여부는 이 분포를 보고 사람이 판단")
+        _stop_loss_dist_stats["last_logged"] = _now_mono_conf
+
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
     # 되돌린다 — 그동안은 다음 사이클 시작(위 379행 "collecting")까지 약 55초+
     # 동안 대시보드가 실제로는 대기 중인데도 "신호 계산/매매 중"으로 표시됐다
