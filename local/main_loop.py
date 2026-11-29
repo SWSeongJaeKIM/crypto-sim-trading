@@ -347,6 +347,24 @@ def load_or_new_portfolio(conn, strategy_name: str, mode: str = "cumulative",
                 total_value = pf.total_value_krw(prices_krw)
                 log.info(f"[{key}] {RESET_DAYS}일 경과 — 포트폴리오 초기화 "
                          f"(리셋 직전 평가금액 {total_value:,.0f}원)")
+                # 리셋 직전 평가금액은 위 로그로만 남아 텍스트 로그를 뒤져야만
+                # "N번째 리셋 구간의 최종 성과"를 알 수 있었다. 기존 snapshots
+                # 테이블(신규 테이블/마이그레이션 불필요)에 리셋 직전 시점 기록을
+                # 한 번 더 남겨 구조화된 조회를 가능하게 한다. snapshots에는
+                # reason/label 컬럼이 없어(스키마 변경은 이번 라운드 범위 밖)
+                # 리셋 전/후를 컬럼으로 구분할 수는 없지만, 이 레코드는 타임스탬프가
+                # 리셋(Portfolio.new) 이전이고 pnl_pct가 0이 아닌 값으로 남아 다음
+                # 사이클의 리셋 후 첫 snapshot(생성 직후라 pnl_pct가 0에 가까움)과
+                # 시간순으로 구분된다. learner.recent_performance()는 현재
+                # main_loop.py에서 호출되지 않아(standalone 상태) 이 레코드가 실거래
+                # 판단에 영향을 주지 않는다 — 이후 learner가 실제로 연결되면 리셋
+                # 경계를 건너뛰는 처리가 함께 필요하다 (analysis_team risk 리포트
+                # 2026-11-29_0018 발견점 #4, 구체적 제안 #4, synthesizer Top3 #3).
+                try:
+                    storage.add_snapshot(conn, key, datetime.now(timezone.utc).isoformat(),
+                                          total_value, pf.pnl_pct(prices_krw))
+                except Exception:
+                    log.warning("[%s] 리셋 직전 snapshot 기록 실패(무시하고 리셋 계속)", key, exc_info=True)
             else:
                 log.info(f"[{key}] {RESET_DAYS}일 경과 — 포트폴리오 초기화")
             return Portfolio.new(key, coins=COINS, initial_capital_krw=INITIAL_CAPITAL_KRW)
