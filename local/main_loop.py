@@ -245,6 +245,16 @@ _HIGH_CONFIDENCE_THRESHOLD = 0.9  # 이 이상이면 "MAX_TRADE_FRACTION 근처"
 _confidence_stats = {"near_cap": 0, "total": 0, "last_logged": None}
 _CONFIDENCE_STATS_LOG_INTERVAL_SEC = 3600
 
+# 위 _confidence_stats 집계는 1시간마다 "근접 90% 비율"을 로그로만 남기고
+# 있었고, 그 수치가 얼마 이상이면 MAX_TRADE_FRACTION을 재검토해야 하는지에
+# 대한 기준이 코드/로그 어디에도 없어 집계가 실제 의사결정으로 이어지지
+# 않았다. MAX_TRADE_FRACTION 값 자체는 건드리지 않고, near_cap 비율이 이
+# 비율을 넘으면 info 대신 warning으로 "재검토 필요" 수준의 로그 한 줄만
+# 추가한다 — 매매 판단(베팅 비율 계산) 로직에는 영향 없는 순수 로깅 변경이다
+# (analysis_team risk 리포트 2026-11-29_1818 발견점 #1, 구체적 제안 #1,
+# synthesizer Top3 #2).
+_NEAR_CAP_ACTION_RATIO = 0.3
+
 # portfolio.py는 코인당 자본을 균등 분배(1/6)하지만, 가격 변동에 따라 특정
 # 코인의 평가금액이 한쪽으로 쏠릴 수 있다. 지금까지는 slot_values_krw()가
 # DB(slot_values 테이블)에 저장만 되고 임계치 경고는 없어, 쏠림이 심해져도
@@ -1050,11 +1060,17 @@ def run_one_cycle(conn) -> float | None:
         _total = _confidence_stats["total"]
         _near_cap = _confidence_stats["near_cap"]
         if _total > 0:
+            _near_cap_ratio = _near_cap / _total
             log.info(f"[확신도 분포 관측] 최근 {_CONFIDENCE_STATS_LOG_INTERVAL_SEC // 60}분간 "
                      f"BUY/SELL 신호 {_total}건 중 확신도 {_HIGH_CONFIDENCE_THRESHOLD:.0%} 이상(베팅 "
                      f"비율 {MAX_TRADE_FRACTION:.0%} 근처) {_near_cap}건 "
-                     f"({_near_cap / _total:.1%}) — 관측용 집계, MAX_TRADE_FRACTION 조정 여부는 "
+                     f"({_near_cap_ratio:.1%}) — 관측용 집계, MAX_TRADE_FRACTION 조정 여부는 "
                      f"이 분포를 보고 사람이 판단")
+            if _near_cap_ratio > _NEAR_CAP_ACTION_RATIO:
+                log.warning(f"[확신도 분포 관측] 최근 {_CONFIDENCE_STATS_LOG_INTERVAL_SEC // 60}분간 "
+                            f"near_cap 비율 {_near_cap_ratio:.1%}이 기준치 {_NEAR_CAP_ACTION_RATIO:.0%}를 "
+                            f"초과 — MAX_TRADE_FRACTION({MAX_TRADE_FRACTION:.0%}) 재검토 필요 "
+                            f"(값 자체는 자동으로 바꾸지 않음, 사람 판단 필요)")
         _confidence_stats["total"] = 0
         _confidence_stats["near_cap"] = 0
         _confidence_stats["last_logged"] = _now_mono_conf
