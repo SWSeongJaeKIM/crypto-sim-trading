@@ -278,6 +278,17 @@ _COIN_CONCENTRATION_WARN_RATIO = 0.4
 _STOP_LOSS_DIST_LOG_INTERVAL_SEC = 3600
 _stop_loss_dist_stats = {"last_logged": None}
 
+# 위 두 관측(코인 쏠림 경고, 코인별 손절 발동 빈도 로깅)은 모두 "관측"만 하고
+# "언제 사람이 개입해 배분/STOP_LOSS_PCT를 재검토해야 하는지" 명시적 기준이
+# 없었다. 코드로 자동 판단/리밸런싱하면 "6개 코인 균등 배분"이라는 단순하고
+# 설명 가능한 실험 설계 자체가 깨지므로(소수 데이터로 과적합된 파라미터가 될
+# 위험), 값 자체를 바꾸는 코드는 추가하지 않고 사람이 run.log를 볼 때 참고할
+# 기준만 문서화한다: 특정 코인이 _COIN_CONCENTRATION_WARN_RATIO(위, 평가금액
+# 쏠림) 또는 코인별 손절 발동 빈도(storage.stop_loss_counts_by_coin())에서
+# 몇 주 연속으로 다른 코인 대비 뚜렷하게 치우친 패턴을 보이면, 그때 사람이
+# 코인별 배분 또는 STOP_LOSS_PCT 차등화 여부를 직접 재검토할 것 (analysis_team
+# risk 리포트 2026-11-29_1818 발견점 #2, 구체적 제안 #2, synthesizer 참고).
+
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
 # 플래그. _handle_sigint가 항상 "이번 사이클 끝나면 정지합니다"라고 출력하면,
