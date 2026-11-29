@@ -1221,6 +1221,13 @@ def main():
                     # WAL 파일도 함께 줄인다 — 다른 커넥션이 몰려 있으면 부분적으로만
                     # 체크포인트되고 예외 없이 끝나므로 트레이딩 사이클에 안전하다.
                     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    # SQLite는 auto_vacuum=NONE(기본값)이라 DELETE로 prune해도 지워진
+                    # 페이지가 freelist로만 남고 파일 자체 크기(db_file_size_mb())는
+                    # 줄지 않는다. VACUUM 없이도 "파일 크기는 그대로지만 재사용 가능한
+                    # 빈 페이지는 늘었다"를 구분할 수 있도록 관측만 추가한다 — PRAGMA
+                    # 조회뿐이라 매매/학습 로직에는 영향 없음 (analysis_team storage
+                    # 리포트 2026-11-29_0018 발견점 #1, synthesizer Top3 #2).
+                    _freelist_count = conn.execute("PRAGMA freelist_count").fetchone()[0]
                     storage.set_meta(conn, "last_predictions_prune", {
                         "date": today_str,
                         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1245,7 +1252,9 @@ def main():
                 # 없이도 장기 추세를 run.log에서 확인할 수 있게 한다 (analysis_team
                 # storage 리포트 2026-11-28_2118 발견점 #3, 구체적 제안 #2).
                 log.info(f"trading.db 크기: {storage.db_file_size_mb():.1f}MB (trades 등 "
-                         f"prune 대상 외 테이블 포함 전체 파일 크기)")
+                         f"prune 대상 외 테이블 포함 전체 파일 크기), freelist_count={_freelist_count} "
+                         f"(재사용 가능한 빈 페이지 수 — 파일 크기가 그대로여도 이 값이 늘었다면 "
+                         f"prune으로 지워진 공간이 freelist로 회수된 것)")
                 # 60초 주기 드리프트 경고(CYCLE_ELAPSED_WARN_THRESHOLD_SEC)는 prune 사이클을
                 # 의도적으로 제외하므로, prune 자체가 느려지는 상황은 별도 경고로 남긴다.
                 if _prune_elapsed > PRUNE_ELAPSED_WARN_THRESHOLD_SEC:
