@@ -353,6 +353,9 @@ PAGE = """
     <h3>💳 업비트 실제 잔고</h3>
     <div class="card" id="live-balance-card" style="margin-bottom:16px;">불러오는 중...</div>
 
+    <h3>📊 봉 포지션 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(봉이 직접 투입한 금액 기준 평가손익 — 사용자가 수동으로 산 수량은 포함 안 됨)</span></h3>
+    <div class="card" id="live-positions-card" style="margin-bottom:16px;">불러오는 중...</div>
+
     <h3>▶ 실행 제어</h3>
     <div class="card" style="margin-bottom:16px;">
       <div id="live-run-status" style="font-size:14px; margin-bottom:10px;">상태 확인 중...</div>
@@ -875,15 +878,20 @@ async function loadVerify() {
 // 전체 코인 목록. 체크박스 렌더링과 "이미 보유 중" 비활성화 처리에 공용으로 사용.
 const ALL_COINS = ['BTC', 'ETH', 'XRP', 'SOL', 'DOGE', 'ADA'];
 let lastLiveConfig = null;  // 마지막으로 받은 실거래 설정(공개용, secret_key 없음)
+let lastLivePositions = {}; // coin -> position(평단가 계산용 invested_krw/balance 등) — 그래프 평단가 라인에 사용
 
 async function loadLiveStatus() {
   const runStatusEl = document.getElementById('live-run-status');
   const balanceEl = document.getElementById('live-balance-card');
+  const positionsEl = document.getElementById('live-positions-card');
   const logEl = document.getElementById('live-log');
   try {
     const res = await fetch('/api/live/status');
     const d = await res.json();
     lastLiveConfig = d.config;
+    // 그래프에서 코인별 평단가 라인을 그릴 때 쓰기 위해 전역에 저장
+    lastLivePositions = {};
+    (d.positions || []).forEach(p => { lastLivePositions[p.coin] = p; });
 
     // 실행 상태 표시
     if (d.config.running) {
@@ -927,6 +935,25 @@ async function loadLiveStatus() {
     }
 
     logEl.textContent = (d.recent_log && d.recent_log.length) ? d.recent_log.join(String.fromCharCode(10)) : '(아직 로그 없음)';
+
+    // 봉 포지션 카드
+    const positions = d.positions || [];
+    if (positions.length === 0) {
+      positionsEl.innerHTML = '<span style="color:#9aa0a6;">봉이 보유 중인 포지션이 없습니다.</span>';
+    } else {
+      positionsEl.innerHTML = positions.map(p => {
+        const avgPrice = p.balance > 0 ? (p.invested_krw / p.balance) : 0;
+        const pnlKnown = p.pnl_krw !== null && p.pnl_krw !== undefined;
+        const pnlColor = pnlKnown ? (p.pnl_krw >= 0 ? '#c84a4a' : '#3182f6') : '#9aa0a6';
+        const pnlText = pnlKnown
+          ? `${p.pnl_krw >= 0 ? '+' : ''}${Math.round(p.pnl_krw).toLocaleString()}원 (${p.pnl_pct >= 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%)`
+          : '평가손익 계산 불가(현재가 조회 실패)';
+        return `<div style="display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid #2a2d35;">
+          <span><b>${p.coin}</b> &nbsp;${p.balance} 개 &nbsp;평단 ${Math.round(avgPrice).toLocaleString()}원</span>
+          <span style="color:${pnlColor}; font-weight:600;">${pnlText}</span>
+        </div>`;
+      }).join('');
+    }
   } catch (e) {
     runStatusEl.innerText = '상태 조회 실패';
   }
@@ -969,8 +996,11 @@ const UP_COLOR = '#c84a4a';   // 업비트 양봉색(빨강 계열, 다크 배�
 const DOWN_COLOR = '#3182f6'; // 업비트 음봉색(파랑 계열)
 
 function renderLiveCoinChart(coin, s, trades) {
-  const W = 780, H = 260, PAD_L = 60, PAD_R = 15, PAD_T = 20, PAD_B = 28;
-  const opens = s.open || [], highs = s.high || [], lows = s.low || [], closes = s.close || [];
+  const W = 780;
+  const H_PRICE = 260, H_VOL = 70, GAP = 4;
+  const H = H_PRICE + GAP + H_VOL;
+  const PAD_L = 64, PAD_R = 15, PAD_T = 20, PAD_B = 10;
+  const opens = s.open || [], highs = s.high || [], lows = s.low || [], closes = s.close || [], volumes = s.volume || [];
   const n = closes.length;
   if (n < 2) {
     return `<div class="card" style="margin-bottom:10px;"><b>${coin}</b> <span style="color:#9aa0a6;">캔들 데이터 부족</span></div>`;
@@ -981,7 +1011,11 @@ function renderLiveCoinChart(coin, s, trades) {
   // 매수/매도 마커를 캔들 위/아래 바깥에 그릴 여유 공간을 가격축 범위에 더해준다
   const padRange = range * 0.12;
   const yMin = minP - padRange, yMax = maxP + padRange;
-  const yAt = p => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (H - PAD_T - PAD_B);
+  const yAt = p => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (H_PRICE - PAD_T - PAD_B);
+
+  const volTop = H_PRICE + GAP;
+  const maxVol = Math.max(...volumes) || 1;
+  const volH = p => (p / maxVol) * (H_VOL - 4); // 거래량 바 높이(패널 하단 기준)
 
   const plotW = W - PAD_L - PAD_R;
   const slot = plotW / n;                 // 캔들 하나가 차지하는 가로 폭
@@ -989,6 +1023,7 @@ function renderLiveCoinChart(coin, s, trades) {
   const xAt = i => PAD_L + slot * (i + 0.5); // 캔들 i의 중심 x좌표
 
   const candles = [];
+  const volBars = [];
   for (let i = 0; i < n; i++) {
     const o = opens[i], h = highs[i], l = lows[i], c = closes[i];
     const up = c >= o;
@@ -1002,6 +1037,8 @@ function renderLiveCoinChart(coin, s, trades) {
       `<line x1="${x}" y1="${yHigh}" x2="${x}" y2="${yLow}" stroke="${color}" stroke-width="1"/>` +
       `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}"/>`
     );
+    const vh = volH(volumes[i] || 0);
+    volBars.push(`<rect x="${(x - bodyW / 2).toFixed(1)}" y="${(volTop + H_VOL - 4 - vh).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${Math.max(1, vh).toFixed(1)}" fill="${color}" opacity="0.7"/>`);
   }
 
   // 체결 시각(ISO 문자열)을 가장 가까운 캔들 인덱스로 매핑해서 x좌표를 정한다.
@@ -1027,33 +1064,57 @@ function renderLiveCoinChart(coin, s, trades) {
     return arrow;
   }).join('');
 
-  const lastClose = closes[n - 1];
+  // 봉이 보유 중인 포지션의 평단가를 가로 점선으로 표시 — "어디서 샀는지"를
+  // 캔들 전체에 걸쳐 한눈에 보여준다(개별 매수 화살표와 별개로, 평균 매입 라인).
+  const pos = lastLivePositions[coin];
+  let avgLine = '';
+  if (pos && pos.balance > 0) {
+    const avgPrice = pos.invested_krw / pos.balance;
+    if (avgPrice >= yMin && avgPrice <= yMax) {
+      const y = yAt(avgPrice);
+      avgLine = `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#fbbf24" stroke-width="1" stroke-dasharray="4,3"/>` +
+                 `<text x="${W - PAD_R - 2}" y="${(y - 3).toFixed(1)}" fill="#fbbf24" font-size="10" text-anchor="end">평단 ${Math.round(avgPrice).toLocaleString()}</text>`;
+    }
+  }
+
+  const lastOpen = opens[n - 1], lastHigh = highs[n - 1], lastLow = lows[n - 1], lastClose = closes[n - 1];
   const prevClose = closes[n - 2];
   const chgPct = ((lastClose - prevClose) / prevClose * 100);
   const chgColor = chgPct >= 0 ? UP_COLOR : DOWN_COLOR;
-  const priceLabel = lastClose >= 1000 ? Math.round(lastClose).toLocaleString() : lastClose.toFixed(2);
+  const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2);
 
   // 가격축 그리드 라인 4개 (업비트처럼 격자 느낌)
   const gridLines = [0, 0.25, 0.5, 0.75, 1].map(f => {
-    const y = PAD_T + f * (H - PAD_T - PAD_B);
+    const y = PAD_T + f * (H_PRICE - PAD_T - PAD_B);
     const price = yMax - f * (yMax - yMin);
     return `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#262a33" stroke-width="1"/>` +
            `<text x="2" y="${(y + 4).toFixed(1)}" fill="#9aa0a6" font-size="10">${Math.round(price).toLocaleString()}</text>`;
   }).join('');
 
   return `<div class="card" style="margin-bottom:10px; background:#15171c;">
-    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px;">
-      <b>${coin}</b>
-      <span style="color:${chgColor}; font-size:13px; font-weight:600;">${priceLabel}원 (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</span>
+    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px; flex-wrap:wrap; gap:6px;">
+      <span>
+        <b>${coin}/KRW</b>&nbsp;&nbsp;
+        <span style="color:#9aa0a6; font-size:12px;">시</span> ${fmt(lastOpen)}
+        <span style="color:#9aa0a6; font-size:12px;"> 고</span> ${fmt(lastHigh)}
+        <span style="color:#9aa0a6; font-size:12px;"> 저</span> ${fmt(lastLow)}
+        <span style="color:#9aa0a6; font-size:12px;"> 종</span> ${fmt(lastClose)}
+      </span>
+      <span style="color:${chgColor}; font-size:13px; font-weight:600;">${fmt(lastClose)}원 (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</span>
     </div>
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
       ${gridLines}
       ${candles.join('')}
+      ${avgLine}
       ${markers}
+      <line x1="${PAD_L}" y1="${volTop}" x2="${W - PAD_R}" y2="${volTop}" stroke="#262a33" stroke-width="1"/>
+      <text x="2" y="${volTop + 10}" fill="#9aa0a6" font-size="10">거래량</text>
+      ${volBars.join('')}
     </svg>
     <div style="font-size:11px; color:#9aa0a6; margin-top:2px;">
       <span style="color:${UP_COLOR};">■</span> 양봉&nbsp;&nbsp;<span style="color:${DOWN_COLOR};">■</span> 음봉&nbsp;&nbsp;
-      <span style="color:#22c55e;">▲</span> 봉 매수&nbsp;&nbsp;<span style="color:#ef4444;">▼</span> 봉 매도
+      <span style="color:#22c55e;">▲</span> 봉 매수&nbsp;&nbsp;<span style="color:#ef4444;">▼</span> 봉 매도&nbsp;&nbsp;
+      <span style="color:#fbbf24;">┄</span> 봉 평단가
     </div>
   </div>`;
 }
@@ -1480,6 +1541,37 @@ def api_live_status():
             coins = client.get_coin_balances()
             held_coins = sorted([c for c, v in coins.items() if v["balance"] > 0])
             result["balance"] = {"krw": krw, "coins": coins, "held_coins": held_coins}
+
+            # 봉 포지션: "이 루프가 샀다고 인정된(invested_krw_by_coin에 투입금액이
+            # 있는)" 코인만 대상으로, 실제 보유수량 x 현재가로 평가손익을 계산한다.
+            # (단순 거래소 평단가가 아니라 "봉이 얼마를 투입해서 얼마가 됐는지"를
+            # 보여줘야, 사용자가 직접 산 수동매매분과 혼동하지 않는다.)
+            state = _load_live_state()
+            invested_by_coin = state.get("invested_krw_by_coin", {})
+            positions = []
+            for coin, invested in invested_by_coin.items():
+                if invested <= 0:
+                    continue
+                bal = coins.get(coin, {}).get("balance", 0)
+                if bal <= 0:
+                    continue
+                try:
+                    price = client.get_current_price(upbit_client.to_market_code(coin))
+                except upbit_client.UpbitAPIError:
+                    price = None
+                current_value = bal * price if price is not None else None
+                pnl_krw = (current_value - invested) if current_value is not None else None
+                pnl_pct = (pnl_krw / invested * 100) if pnl_krw is not None and invested > 0 else None
+                positions.append({
+                    "coin": coin,
+                    "balance": bal,
+                    "invested_krw": invested,
+                    "current_price": price,
+                    "current_value_krw": current_value,
+                    "pnl_krw": pnl_krw,
+                    "pnl_pct": pnl_pct,
+                })
+            result["positions"] = positions
         except upbit_client.UpbitAPIError as e:
             result["balance_error"] = f"{e.name}: {e.message}"
         except Exception as e:
@@ -1522,6 +1614,7 @@ def api_live_chart():
                 "high": [float(x) for x in df["high"].tolist()],
                 "low": [float(x) for x in df["low"].tolist()],
                 "close": [float(x) for x in df["close"].tolist()],
+                "volume": [float(x) for x in df["volume"].tolist()],
             }
 
     trades_by_coin: dict[str, list] = {c: [] for c in coins}
