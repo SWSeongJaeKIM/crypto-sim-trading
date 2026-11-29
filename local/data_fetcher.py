@@ -409,10 +409,33 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
             raise
         if not raw:
             break
+
+        # 위 FetchError 처리는 HTTP 호출 자체의 실패만 감쌌다. 바로 아래 필드
+        # 접근(oldest["candle_date_time_kst"]/["candle_date_time_utc"])은 보호가
+        # 없어서, Upbit 응답 필드명이 바뀌거나 구조가 달라지면 여기서 그대로
+        # KeyError/TypeError가 나 "이미 80% 이상 모았으면 부분 데이터로 반환"
+        # 로직을 전혀 거치지 않고 함수 밖으로 전파됐다(네트워크성 FetchError와
+        # 비대칭) (analysis_team execution 리포트 2026-11-29_0517 발견점 #1,
+        # synthesizer Top3 #1). 이 페이지의 raw는 형식 자체가 의심스러우므로
+        # all_rows에 더하지 않고, 이미 모은 이전 페이지들만으로 판단한다.
+        try:
+            oldest = raw[-1]
+            oldest_time = pd.to_datetime(oldest["candle_date_time_kst"])
+            new_to_param = oldest["candle_date_time_utc"]
+        except (KeyError, TypeError, ValueError) as e:
+            if page_idx - 1 >= _min_pages_for_partial:
+                log.warning(
+                    f"{market} 페이지 {page_idx}/{max_pages} 응답 파싱 실패"
+                    f"({type(e).__name__}: {e})했지만 이미 {page_idx - 1}페이지"
+                    f"(목표 ~{_expected_pages:.0f}페이지의 "
+                    f"{(page_idx - 1) / _expected_pages:.0%}) 모았으므로 부분 데이터로 반환합니다."
+                )
+                is_partial = True
+                break
+            raise FetchError(
+                f"{market} 페이지 {page_idx} 응답 파싱 실패: {type(e).__name__}: {e}"
+            ) from e
         all_rows.extend(raw)
-        oldest = raw[-1]
-        oldest_time = pd.to_datetime(oldest["candle_date_time_kst"])
-        new_to_param = oldest["candle_date_time_utc"]
 
         if on_page:
             try:
@@ -479,7 +502,19 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
         # 다르게 "목표를 못 채우고 멈춘" 게 아니라 "처음부터 받을 게 없었던" 경우.
         return pd.DataFrame(columns=["open_time", "open", "high", "low", "close", "volume"]), False
 
-    df = _parse_minute_df(all_rows)
+    try:
+        df = _parse_minute_df(all_rows)
+    except (KeyError, TypeError, ValueError) as e:
+        # 루프 안의 oldest 필드 접근은 페이지별로 보호되지만(위 참고), 그래도
+        # all_rows 안의 다른 필드(opening_price 등)가 손상된 경우 마지막
+        # DataFrame 조립 단계에서만 터질 수 있다. 이미 모은 전체를 조용히
+        # 버리지 않고 FetchError로 통일해, 호출부(fetch_all_minute_history의
+        # _fetch_one)가 다른 네트워크 실패와 동일하게 디스크 캐시로 폴백하게
+        # 한다(analysis_team execution 리포트 2026-11-29_0517 발견점 #1,
+        # synthesizer Top3 #1 — 파싱 예외 처리 확장).
+        raise FetchError(
+            f"{market} 최종 파싱 실패({len(all_rows)}개 수집분): {type(e).__name__}: {e}"
+        ) from e
     return df[df["open_time"] >= effective_cutoff].reset_index(drop=True), is_partial
 
 
