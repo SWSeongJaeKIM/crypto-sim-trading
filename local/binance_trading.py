@@ -57,6 +57,12 @@ TRADE_HISTORY_MAX = 500
 
 CYCLE_INTERVAL_SEC = 60  # 업비트 루프와 동일하게 1분마다
 
+# live_trading.py와 동일한 과매매 방지 장치: 1분봉 확률이 임계값 근처에서
+# 흔들려 롱<->숏이 매분 뒤집히는 걸 막기 위해, "반대 신호로 인한 반전 청산"은
+# 연속 CONFIRM_STREAK회 동일 신호가 나와야만 실행한다. 단, 자동 손절(STOP_LOSS)은
+# 안전장치이므로 이 확인 절차와 무관하게 항상 즉시 실행된다(run_cycle의 1단계).
+CONFIRM_STREAK = 3
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -126,6 +132,8 @@ def run_cycle(client: binance_client.BinanceClient, config: btc.BinanceTradingCo
     executed = []
     margin_by_coin = state.setdefault("margin_usdt_by_coin", {})
     side_by_coin = state.setdefault("side_by_coin", {})
+    # 코인별 "연속 반대 신호 횟수" 카운터 — CONFIRM_STREAK 설명 참고
+    reverse_streak_by_coin = state.setdefault("reverse_streak_by_coin", {})
 
     positions = client.get_positions()  # {symbol: {...}}
 
@@ -204,6 +212,8 @@ def run_cycle(client: binance_client.BinanceClient, config: btc.BinanceTradingCo
             continue
 
         if signal == "HOLD":
+            # HOLD는 방향이 불확실하다는 뜻 — 반대신호 연속 카운터 리셋
+            reverse_streak_by_coin[coin] = 0
             continue
 
         current_side = side_by_coin.get(coin)  # None | "LONG" | "SHORT"
@@ -211,26 +221,52 @@ def run_cycle(client: binance_client.BinanceClient, config: btc.BinanceTradingCo
 
         if signal == "BUY":
             if current_side == "SHORT":
-                # 반대 포지션이 이 루프가 연 것일 때만 청산(기존 보유 포지션 보호 원칙과 동일)
+                # 과매매 방지: 반대 신호 1회로 바로 청산하지 않고, 연속
+                # CONFIRM_STREAK회 동일하게 나와야만 반전을 확정한다.
+                streak = reverse_streak_by_coin.get(coin, 0) + 1
+                reverse_streak_by_coin[coin] = streak
+                _save_state(state)
+                if streak < CONFIRM_STREAK:
+                    log.info(f"[{coin}] BUY(반전) 신호 감지(연속 {streak}/{CONFIRM_STREAK}회) — "
+                             f"확정 전까지 청산 보류(확신도 {confidence:.2f})")
+                    continue
                 qty = abs(pos["amt"]) if pos else 0
                 if qty > 0:
                     _close_position(client, state, coin, symbol, "SHORT", qty, price_now, reason="SIGNAL_REVERSE")
+                    reverse_streak_by_coin[coin] = 0
+                    _save_state(state)
                     executed.append({"coin": coin, "side": "SHORT", "action": "CLOSE", "qty": qty, "confidence": confidence})
             elif current_side is None:
+                reverse_streak_by_coin[coin] = 0  # 포지션 없을 땐 반전 개념 자체가 없음
                 _open_position(client, config, state, coin, symbol, "LONG", price_now, confidence)
                 executed.append({"coin": coin, "side": "LONG", "action": "OPEN", "confidence": confidence})
-            # current_side == "LONG"이면 이미 롱이니 아무것도 안 함(추가 매수 없음)
+            else:
+                # current_side == "LONG"이면 이미 롱이니 아무것도 안 함(추가 매수 없음) —
+                # 같은 방향 신호이므로 반대신호 카운터도 리셋.
+                reverse_streak_by_coin[coin] = 0
 
         elif signal == "SELL":
             if current_side == "LONG":
+                streak = reverse_streak_by_coin.get(coin, 0) + 1
+                reverse_streak_by_coin[coin] = streak
+                _save_state(state)
+                if streak < CONFIRM_STREAK:
+                    log.info(f"[{coin}] SELL(반전) 신호 감지(연속 {streak}/{CONFIRM_STREAK}회) — "
+                             f"확정 전까지 청산 보류(확신도 {confidence:.2f})")
+                    continue
                 qty = abs(pos["amt"]) if pos else 0
                 if qty > 0:
                     _close_position(client, state, coin, symbol, "LONG", qty, price_now, reason="SIGNAL_REVERSE")
+                    reverse_streak_by_coin[coin] = 0
+                    _save_state(state)
                     executed.append({"coin": coin, "side": "LONG", "action": "CLOSE", "qty": qty, "confidence": confidence})
             elif current_side is None:
+                reverse_streak_by_coin[coin] = 0
                 _open_position(client, config, state, coin, symbol, "SHORT", price_now, confidence)
                 executed.append({"coin": coin, "side": "SHORT", "action": "OPEN", "confidence": confidence})
-            # current_side == "SHORT"이면 이미 숏이니 아무것도 안 함
+            else:
+                # current_side == "SHORT"이면 이미 숏이니 아무것도 안 함
+                reverse_streak_by_coin[coin] = 0
 
     return executed
 

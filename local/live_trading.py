@@ -44,6 +44,14 @@ TRADE_HISTORY_MAX = 500  # 코인당이 아니라 전체 기준 최근 N건만 �
 
 CYCLE_INTERVAL_SEC = 60  # main_loop.py와 동일하게 1분마다
 
+# 1분봉 기준 lstm_predictor 확률이 임계값(0.60/0.40) 바로 근처에서 흔들리면
+# 매분 BUY<->SELL이 반복돼 수수료만 깎아먹는 "과매매"가 발생한다. 이를 막기
+# 위해, 보유 중인 포지션에 대해 반대 신호가 "연속 CONFIRM_STREAK회" 나와야만
+# 실제로 매도(반전 확정)한다. 중간에 HOLD나 같은 방향 신호가 한 번이라도 끼면
+# 카운터는 0으로 리셋된다 — 즉 1~2분짜리 일시적 신호 흔들림은 전부 무시되고,
+# CONFIRM_STREAK분 연속으로 방향이 바뀐 경우만 "확실한 반대 신호"로 인정한다.
+CONFIRM_STREAK = 3
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -127,6 +135,8 @@ def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, s
 
     candles = data_fetcher.fetch_all_latest_candles(count=max(lstm_model.SEQ_LEN + 5, 200))
     invested_by_coin = state.setdefault("invested_krw_by_coin", {})
+    # 코인별 "연속 반대 신호 횟수" 카운터 — CONFIRM_STREAK 설명 참고
+    sell_streak_by_coin = state.setdefault("sell_streak_by_coin", {})
 
     for coin in config.allowed_coins:
         # 이중 방어: compute_allowed_coins()가 저장 시점에 이미 보유 코인을
@@ -157,12 +167,17 @@ def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, s
             continue
 
         if signal == "HOLD":
+            # HOLD는 "방향이 불확실하다"는 뜻이므로, 반대신호 연속 카운터도
+            # 여기서 리셋한다 — 중간에 HOLD가 한 번이라도 끼면 그 전까지 쌓인
+            # 반대신호는 "연속"이 아니게 된다.
+            sell_streak_by_coin[coin] = 0
             continue
 
         total_invested = sum(invested_by_coin.values())
         remaining_capital = config.max_capital_krw - total_invested
 
         if signal == "BUY":
+            sell_streak_by_coin[coin] = 0  # 같은 방향(매수 쪽) 신호이므로 반대신호 카운터 리셋
             if remaining_capital < 5_000:  # 업비트 최소 주문금액(5천원) 미만이면 매수 불가
                 log.info(f"[{coin}] BUY 신호지만 가용 한도 소진(잔여 {remaining_capital:,.0f}원) — 건너뜀")
                 continue
@@ -192,10 +207,23 @@ def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, s
             bal = coin_balances.get(coin, {}).get("balance", 0)
             if bal <= 0 or not this_loop_bought:
                 continue  # 이 루프가 산 적 없는 수량은 절대 매도하지 않음
+
+            # 과매매 방지 핵심 로직: SELL 신호가 떴다고 바로 매도하지 않고,
+            # "연속 CONFIRM_STREAK회" 동일하게 SELL이 나와야만 확정 매도한다.
+            # 1분봉 확률값이 임계값 근처에서 한두 번 튀는 건 여기서 걸러진다.
+            streak = sell_streak_by_coin.get(coin, 0) + 1
+            sell_streak_by_coin[coin] = streak
+            _save_state(state)
+            if streak < CONFIRM_STREAK:
+                log.info(f"[{coin}] SELL 신호 감지(연속 {streak}/{CONFIRM_STREAK}회) — "
+                         f"확정 전까지 매도 보류(확신도 {confidence:.2f})")
+                continue
+
             try:
                 order = client.market_sell(upbit_client.to_market_code(coin), bal)
                 sell_price = float(df["close"].iloc[-1])
                 invested_by_coin[coin] = 0.0
+                sell_streak_by_coin[coin] = 0  # 매도 체결했으니 카운터 리셋
                 state["total_invested_krw"] = sum(invested_by_coin.values())
                 _save_state(state)
                 executed_orders.append({"coin": coin, "side": "SELL", "qty": bal,
