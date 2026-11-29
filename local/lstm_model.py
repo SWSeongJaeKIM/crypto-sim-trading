@@ -92,6 +92,14 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
 
     ret = close.pct_change()
     vol_chg = volume.pct_change().replace([np.inf, -np.inf], 0.0)
+    # rsi14/bb_pctb는 0~1, macd_hist는 가격으로 나눠 스케일을 지웠는데 vol_chg만
+    # 범위 제한이 없다. 거래량이 평소 대비 5~10배 튀는 정상적인 급증 구간
+    # (뉴스/체결 몰림)에서 값이 무제한으로 커져(예: 9.0, 15.0), 시퀀스 내 한두
+    # 시점의 이상치가 LSTM 은닉상태를 과도하게 흔들 수 있다. ±500%(5.0)로
+    # 클리핑해 다른 피처들과 비슷한 수준으로 범위를 제한한다. 피처 차원/순서는
+    # 그대로라 기존 저장된 .pt 가중치와 호환되고 재학습도 필요 없다 (analysis_team
+    # lstm 리포트 2026-11-29_0622 발견점 #2, synthesizer Top3 #2).
+    vol_chg = vol_chg.clip(-5.0, 5.0)
     r = rsi(close, 14) / 100.0  # 0~1로 정규화
     _, _, hist = macd(close, fast=12, slow=26, signal=9)
     macd_hist = hist / close  # 가격 스케일 영향 제거
