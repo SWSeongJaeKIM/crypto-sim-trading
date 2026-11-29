@@ -353,11 +353,17 @@ def set_portfolio(conn, strategy: str, doc: dict, timestamp: str) -> None:
 
 
 def add_trades(conn, strategy: str, trades: list[dict]) -> None:
-    for t in trades:
-        conn.execute(
-            "INSERT INTO trades (strategy, coin, side, qty, price_krw, reason, timestamp) VALUES (?,?,?,?,?,?,?)",
-            (strategy, t["coin"], t["side"], t["qty"], t["price_krw"], t.get("reason", ""), t["timestamp"]),
-        )
+    """add_slot_values()는 이미 executemany로 배치 처리하는데 이 함수만
+    거래 건수만큼 왕복하는 단일 INSERT 루프로 남아있었다. 바인딩 값과 SQL은
+    기존과 동일해 저장 결과는 완전히 같고, 한 사이클에 여러 건(동시 손절/
+    강제청산 등)이 몰릴 때 왕복 횟수만 줄어든다 (analysis_team storage
+    리포트 2026-11-29_0117 발견점 #1, synthesizer Top3 #1)."""
+    if not trades:
+        return
+    conn.executemany(
+        "INSERT INTO trades (strategy, coin, side, qty, price_krw, reason, timestamp) VALUES (?,?,?,?,?,?,?)",
+        [(strategy, t["coin"], t["side"], t["qty"], t["price_krw"], t.get("reason", ""), t["timestamp"]) for t in trades],
+    )
 
 
 def add_snapshot(conn, strategy: str, timestamp: str, total_value_krw: float, pnl_pct: float) -> None:
