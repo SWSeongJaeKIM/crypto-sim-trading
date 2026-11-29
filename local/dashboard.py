@@ -26,6 +26,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request
 
+import data_fetcher
 import live_trading_config as ltc
 import lstm_model
 import portfolio
@@ -360,6 +361,9 @@ PAGE = """
       <div id="live-action-msg" style="font-size:12px; color:#9aa0a6; margin-top:8px;"></div>
     </div>
 
+    <h3>📈 코인별 가격 + 매수/매도 시점 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(최근 120개 분봉, ▲ 매수 ▼ 매도 — 3초마다 갱신)</span></h3>
+    <div id="live-charts" style="margin-bottom:16px;"></div>
+
     <h3>📋 최근 로그</h3>
     <pre id="live-log" style="background:#1a1d24; border:1px solid #2a2d35; border-radius:8px; padding:12px; font-size:11px; color:#9aa0a6; max-height:300px; overflow-y:auto; white-space:pre-wrap;">불러오는 중...</pre>
   </div>
@@ -376,7 +380,7 @@ function showTab(name) {
   document.getElementById('tab-btn-live').classList.toggle('active', name === 'live');
   if (name === 'analysis') loadAnalysis();
   if (name === 'verify') loadVerify();
-  if (name === 'live') loadLiveStatus();
+  if (name === 'live') { loadLiveStatus(); loadLiveChart(); }
 }
 
 let lastTradesData = null;  // 마지막으로 받은 d.trades — 필터 select를 바꿀 때 재요청 없이 다시 그리는 데 사용
@@ -932,6 +936,75 @@ function renderLiveCoinCheckboxes(allowedCoins, heldCoins) {
   }).join('');
 }
 
+async function loadLiveChart() {
+  const container = document.getElementById('live-charts');
+  try {
+    const res = await fetch('/api/live/chart');
+    const d = await res.json();
+    const coins = Object.keys(d.series || {});
+    if (coins.length === 0) {
+      container.innerHTML = '<div class="card" style="color:#9aa0a6;">거래 허용 코인을 설정하면 여기에 가격 그래프가 표시됩니다.</div>';
+      return;
+    }
+    container.innerHTML = coins.map(coin => renderLiveCoinChart(coin, d.series[coin], (d.trades || {})[coin] || [])).join('');
+  } catch (e) {
+    container.innerHTML = '<div class="card" style="color:#f87171;">차트 데이터를 불러오지 못했습니다.</div>';
+  }
+}
+
+// 외부 차트 라이브러리 없이 SVG로 직접 그린다 — 다른 탭(모의투자 등)도
+// 빌드 도구 없는 순수 JS/SVG 패턴을 쓰고 있어 그 방식을 그대로 따름.
+function renderLiveCoinChart(coin, s, trades) {
+  const W = 760, H = 180, PAD_L = 55, PAD_R = 15, PAD_T = 15, PAD_B = 25;
+  const closes = s.close || [];
+  if (closes.length < 2) {
+    return `<div class="card" style="margin-bottom:10px;"><b>${coin}</b> <span style="color:#9aa0a6;">캔들 데이터 부족</span></div>`;
+  }
+  const minP = Math.min(...closes), maxP = Math.max(...closes);
+  const range = (maxP - minP) || 1;
+  const n = closes.length;
+  const xAt = i => PAD_L + (i / (n - 1)) * (W - PAD_L - PAD_R);
+  const yAt = p => PAD_T + (1 - (p - minP) / range) * (H - PAD_T - PAD_B);
+
+  const linePoints = closes.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p).toFixed(1)}`).join(' ');
+
+  // 체결 시각(ISO 문자열)을 가장 가까운 캔들 인덱스로 매핑해서 x좌표를 정한다.
+  // 캔들 시각 배열(s.t)은 오름차순이라고 가정(fetch_all_latest_candles가 그렇게 반환).
+  const times = (s.t || []).map(t => new Date(t).getTime());
+  const markers = trades.map(tr => {
+    const tradeMs = new Date(tr.ts).getTime();
+    let idx = 0, best = Infinity;
+    for (let i = 0; i < times.length; i++) {
+      const diff = Math.abs(times[i] - tradeMs);
+      if (diff < best) { best = diff; idx = i; }
+    }
+    const x = xAt(idx), y = yAt(tr.price);
+    const isBuy = tr.side === 'BUY';
+    const color = isBuy ? '#4ade80' : '#f87171';
+    const label = `${isBuy ? '매수' : '매도'} ${Math.round(tr.amount_krw).toLocaleString()}원 @ ${Math.round(tr.price).toLocaleString()}`;
+    const triangle = isBuy
+      ? `<path d="M ${x} ${y+9} L ${x-6} ${y+18} L ${x+6} ${y+18} Z" fill="${color}"><title>${label}</title></path>`
+      : `<path d="M ${x} ${y-9} L ${x-6} ${y-18} L ${x+6} ${y-18} Z" fill="${color}"><title>${label}</title></path>`;
+    return triangle;
+  }).join('');
+
+  const lastPrice = closes[closes.length - 1];
+  const priceLabel = lastPrice >= 1000 ? Math.round(lastPrice).toLocaleString() : lastPrice.toFixed(2);
+
+  return `<div class="card" style="margin-bottom:10px;">
+    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+      <b>${coin}</b>
+      <span style="color:#9aa0a6; font-size:12px;">현재가 ${priceLabel}원</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
+      <text x="${PAD_L}" y="${PAD_T}" fill="#9aa0a6" font-size="10">${Math.round(maxP).toLocaleString()}</text>
+      <text x="${PAD_L}" y="${H - PAD_B + 10}" fill="#9aa0a6" font-size="10">${Math.round(minP).toLocaleString()}</text>
+      <polyline points="${linePoints}" fill="none" stroke="#60a5fa" stroke-width="1.5"/>
+      ${markers}
+    </svg>
+  </div>`;
+}
+
 async function saveLiveConfig() {
   const msgEl = document.getElementById('live-config-msg');
   const selectedCoins = Array.from(document.querySelectorAll('.live-coin-cb:checked')).map(el => el.value);
@@ -1064,6 +1137,14 @@ setInterval(() => {
 setInterval(() => {
   if (document.getElementById('tab-verify').classList.contains('active')) loadVerify();
 }, 5 * 60 * 1000);
+// 실거래 탭은 실제 돈이 움직이는 화면이라 다른 탭보다 훨씬 자주(3초) 갱신한다.
+// 보고 있을 때만 폴링해서, 안 보는 동안 불필요하게 업비트 API를 두드리지 않는다.
+setInterval(() => {
+  if (document.getElementById('tab-live').classList.contains('active')) {
+    loadLiveStatus();
+    loadLiveChart();
+  }
+}, 3000);
 </script>
 </body>
 </html>
@@ -1346,6 +1427,43 @@ def api_live_status():
             pass
 
     return jsonify(result)
+
+
+@app.route("/api/live/chart")
+def api_live_chart():
+    """실거래 탭 그래프용: 허용 코인별 최근 가격 캔들 + 이 루프가 실행한 매수/매도 마커.
+    잔고 조회(업비트 Private API, 레이트리밋 있음)는 안 하고 공개 시세(Public API)만
+    쓰므로 /api/live/status보다 훨씬 자주(3초 간격) 불러도 부담이 적다."""
+    config = ltc.load_config()
+    coins = config.allowed_coins or []
+
+    series = {}
+    if coins:
+        try:
+            candles = data_fetcher.fetch_all_latest_candles(count=120)
+        except Exception:
+            candles = {}
+        for coin in coins:
+            df = candles.get(coin)
+            if df is None or df.empty:
+                continue
+            series[coin] = {
+                "t": [str(x) for x in df["open_time"].tolist()],
+                "close": [float(x) for x in df["close"].tolist()],
+            }
+
+    trades_by_coin: dict[str, list] = {c: [] for c in coins}
+    history_path = Path(__file__).parent / "live_trade_history.json"
+    if history_path.exists():
+        try:
+            history = json.loads(history_path.read_text(encoding="utf-8"))
+            for t in history:
+                if t.get("coin") in trades_by_coin:
+                    trades_by_coin[t["coin"]].append(t)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    return jsonify({"series": series, "trades": trades_by_coin})
 
 
 @app.route("/api/live/config", methods=["POST"])

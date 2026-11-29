@@ -9,6 +9,7 @@ local/data_cache/
 local/last_db_error.json
 local/live_trading.log
 local/live_trading_state.json
+local/live_trade_history.json
 
 __pycache__/
 *.pyc

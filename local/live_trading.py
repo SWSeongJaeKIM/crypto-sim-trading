@@ -39,6 +39,8 @@ import upbit_client
 
 LOG_PATH = Path(__file__).parent / "live_trading.log"
 STATE_PATH = Path(__file__).parent / "live_trading_state.json"  # 실행 중 상태(보유 내역/투입금액) 저장
+TRADE_HISTORY_PATH = Path(__file__).parent / "live_trade_history.json"  # 그래프에 매수/매도 마커를 찍기 위한 체결 기록
+TRADE_HISTORY_MAX = 500  # 코인당이 아니라 전체 기준 최근 N건만 보관 (무한정 커지는 것 방지)
 
 CYCLE_INTERVAL_SEC = 60  # main_loop.py와 동일하게 1분마다
 
@@ -71,6 +73,30 @@ def _load_state() -> dict:
 
 def _save_state(state: dict) -> None:
     STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _append_trade_history(coin: str, side: str, price: float, amount_krw: float, confidence: float) -> None:
+    """체결된 주문 하나를 이력 파일에 추가. 대시보드가 가격 그래프 위에
+    매수/매도 마커를 찍을 때 이 파일을 읽는다. 체결 시점의 시세(price)를
+    같이 남겨야 나중에 그래프 좌표(시간, 가격)를 바로 찍을 수 있다."""
+    try:
+        if TRADE_HISTORY_PATH.exists():
+            history = json.loads(TRADE_HISTORY_PATH.read_text(encoding="utf-8"))
+        else:
+            history = []
+    except (json.JSONDecodeError, OSError):
+        history = []
+
+    history.append({
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "coin": coin,
+        "side": side,
+        "price": price,
+        "amount_krw": amount_krw,
+        "confidence": confidence,
+    })
+    history = history[-TRADE_HISTORY_MAX:]
+    TRADE_HISTORY_PATH.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, state: dict) -> dict:
@@ -154,6 +180,10 @@ def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, s
                 _save_state(state)
                 executed_orders.append({"coin": coin, "side": "BUY", "amount_krw": buy_amount,
                                           "confidence": confidence, "order": order})
+                # 그래프 마커용: 체결 시점 근사가는 이미 받아온 캔들의 마지막 종가를 쓴다
+                # (실거래 시장가 주문은 체결가가 요청 즉시 확정되지 않을 수 있어, 별도
+                # API 호출로 "정확한 체결가"를 다시 조회하는 대신 신호 계산에 쓴 가격을 그대로 씀)
+                _append_trade_history(coin, "BUY", float(df["close"].iloc[-1]), buy_amount, confidence)
                 log.info(f"[{coin}] 매수 체결 요청: {buy_amount:,.0f}원 (확신도 {confidence:.2f})")
             except upbit_client.UpbitAPIError:
                 log.exception(f"[{coin}] 매수 주문 실패")
@@ -164,11 +194,13 @@ def run_cycle(client: upbit_client.UpbitClient, config: ltc.LiveTradingConfig, s
                 continue  # 이 루프가 산 적 없는 수량은 절대 매도하지 않음
             try:
                 order = client.market_sell(upbit_client.to_market_code(coin), bal)
+                sell_price = float(df["close"].iloc[-1])
                 invested_by_coin[coin] = 0.0
                 state["total_invested_krw"] = sum(invested_by_coin.values())
                 _save_state(state)
                 executed_orders.append({"coin": coin, "side": "SELL", "qty": bal,
                                           "confidence": confidence, "order": order})
+                _append_trade_history(coin, "SELL", sell_price, bal * sell_price, confidence)
                 log.info(f"[{coin}] 매도 체결 요청: 수량 {bal} (확신도 {confidence:.2f})")
             except upbit_client.UpbitAPIError:
                 log.exception(f"[{coin}] 매도 주문 실패")
