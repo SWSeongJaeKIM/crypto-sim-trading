@@ -365,8 +365,19 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
     # 정상 반환한다 (analysis_team 리포트 2026-11-21_2221_execution.md).
     # 그 이전에(너무 적게 모은 상태에서) 실패하면 기존과 동일하게 예외를
     # 그대로 전파해 fetch_all_minute_history()의 캐시 폴백 경로를 그대로 탄다.
-    _expected_pages = days * 1440 / 200
-    _min_pages_for_partial = int(_expected_pages * 0.8)
+    #
+    # 임계값은 days(최대 90일 고정) 기준이 아니라 effective_cutoff까지 실제로
+    # 받아야 할 구간 기준으로 계산한다. min_time이 주어진 증분 수집(캐시가
+    # 이미 최근 시점까지 있어 effective_cutoff가 min_time으로 좁혀지는 경로)
+    # 에서는 실제 목표가 며칠치(예: 22페이지)에 불과한데, days 기준 고정값
+    # (예: 90일 -> 648페이지)으로 80%를 계산하면 그 며칠치를 거의 다 모아도
+    # "부분 성공"으로 인정되지 않아 예외가 그대로 전파되고, 이미 모은 증분
+    # 데이터 전부가 fetch_all_minute_history()의 캐시 폴백으로 버려졌다
+    # (analysis_team execution 리포트 2026-11-29_0418 발견점 #1, synthesizer
+    # Top3 #2). max_pages는 안전 마진(상한) 목적이라 days 기준 그대로 둔다.
+    _target_minutes = (pd.Timestamp.now() - effective_cutoff).total_seconds() / 60
+    _expected_pages = max(1.0, _target_minutes / 200)
+    _min_pages_for_partial = max(1, int(_expected_pages * 0.8))
     all_rows: list[dict] = []
     to_param = ""
     prev_to_param = None
