@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-11-29_0418",
+  "generated_at": "2026-11-29_0517",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_execution.md",
-      "summary": "두 파일 모두 이전 분석팀 라운드들을 거치며 예외처리/로깅이 상당히 성숙한 상태이며, 새로 찾은 실질적 문제는 `data_fetcher.fetch_minute_history()`의 \"부분 수집 허용\" 임계값 계산 로직 한 건이 핵심이다."
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_execution.md",
+      "summary": "예외처리·레이트리밋·사이클타이밍·로깅 전반이 이미 다수 라운드의 analysis_team 리포트(2026-11-15 ~ 2026-11-29)를 거쳐 매우 촘촘하게 보강돼 있어 새로 지적할 거리가 많지 않으며, 유의미한 잔여 결함은 data_fetcher.py 페이지네이션 루프 안의 응답"
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_lstm.md",
-      "summary": "핵심 안전장치(드롭아웃/weight_decay, confident-interval 기반 롤백, 파인튠 체인 추적)는 이미 잘 갖춰져 있고, 남은 가장 큰 개선 여지는 모델 구조가 아니라 **피처가 단일 코인의 가격/거래량 파생치뿐**이라는 점이다."
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_lstm.md",
+      "summary": "재학습/롤백/파인튠 안전장치(lr 축소, val_accuracy_confident 기반 롤백, finetune_chain_length 추적)는 이미 세심하게 설계되어 있고, 남은 개선 여지는 주로 FEATURE_COLS가 단일 코인 자체 파생 지표에 국한되어 있다는 점이다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_risk.md",
-      "summary": "자금 배분(균등 6분할), 숏 레버리지 대칭화, 손절 기준선(물타기 방지), 드로다운/수수료/코인별 손절빈도 관측 지표 등은 이미 과거 리뷰를 거쳐 잘 보완되어 있다. 다만 \"손절 직후 같은 사이클에 즉시 재매수\"를 막는 장치가 없어, 하락 추세에서 손절→재진입이 반복되며 손실이 누적될"
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_risk.md",
+      "summary": "물타기(stop-loss 뒤로 밀림)와 롱/숏 노출 비대칭 등 과거 risk 리포트가 지적한 구조적 결함은 이미 코드에 반영되어 해결되어 있고, 현재 남은 리스크는 \"코인별 변동성 차이를 반영하지 않는 균일한 손절%·베팅비율\" 쪽이다."
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_storage.md",
-      "summary": "storage.py는 이미 수십 차례의 리뷰 사이클을 거쳐 WAL/재시도/인덱스/보관주기(prune)/N+1 제거까지 매우 꼼꼼히 다듬어진 상태이며, 당장 급한 문제는 없다. 남은 것은 \"다음에 스키마를 바꿀 때\" 터질 수 있는 구조적 공백 한 가지와, 우선순위 낮은 관찰 한 가지다."
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_storage.md",
+      "summary": "storage.py는 이미 여러 차례의 자체 분석팀 리뷰를 거쳐 인덱스/동시성/보관주기 설계가 대부분 쿼리 패턴에 맞게 다듬어진 상태이며, 남은 이슈는 \"trades 테이블 자체의 무제한 누적\"과 \"prune_* 함수들의 실제 호출 여부가 이 파일만으로는 불확실하다\"는 두 가지로 좁혀진"
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_strategy.md",
-      "summary": "로직 자체의 버그는 없으나, \"거의 같은 추세추종 신호 3종 + 평균회귀 1종\" 구성과 \"거래량을 전혀 보지 않는 신뢰도 산출\"이 겹쳐 급등락 구간에서 과도한 베팅으로 이어질 수 있는 구조적 리스크가 있다."
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_strategy.md",
+      "summary": "4개 조건식 각각의 진입/청산 로직 자체는 논리적으로 타당하지만, 파라미터는 코드 주석에도 명시돼 있듯 일봉 기준 교과서 값을 그대로 쓰고 있고, volume 컬럼은 입력에만 존재할 뿐 어떤 전략도 실제로 사용하지 않으며, ma_cross_rsi와 macd_momentum은 공유 파라미"
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-11-29_0418",
-      "path": "analysis_team/reports/2026-11-29_0418_synthesizer.md",
-      "summary": "**1. 손절 직후 같은 사이클 재진입 차단 (risk 리포트)**"
+      "timestamp": "2026-11-29_0517",
+      "path": "analysis_team/reports/2026-11-29_0517_synthesizer.md",
+      "summary": "1. **data_fetcher.py 파싱 예외 처리 확장 (execution)** — `fetch_minute_history()`(393~483행)에서 HTTP 호출만 try/except로 감싸고 그 뒤 필드 접근(414~415)과 `_parse_minute_df` 호출(482)은 무"
     }
   }
 }
