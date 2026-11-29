@@ -4014,5 +4014,109 @@
         "decision": "skipped",
         "reason": "코드 변경 제안이 아니라 기존에 이미 쌓이고 있는 로그를 더 수집하자는 권고라 적용/스킵 판단 대상이 아님 — 참고용으로 기록만 남김.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "main_loop.py의 _retrain_backoff_until(재학습 전면 실패 시 재시도를 미루는 백오프)이 메모리 전역 변수에만 있어 프로세스 재시작 시 초기화되는 문제를, storage.set_meta/get_meta(last_lstm_train과 동일 패턴)로 영속화. while 루프 두 지점(전체 실패/예외)에 더해, 지금까지 백오프 대상이 아니었던 최초(bootstrap) 재학습 실패 경로에도 동일한 백오프를 추가",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "명백한 구조적 결함 수정(크래시->백오프 없이 즉시 재시도->재크래시 루프로 매매가 장기 정지할 수 있는 위험)이며 매매 판단(진입/청산 조건, 베팅 비율, 손절 기준 등)을 전혀 바꾸지 않음. last_lstm_train과 동일한 기존 패턴을 재사용해 스키마 변경이 없고, 메타 저장 실패도 경고만 남기고 삼켜 매매 사이클을 막지 않음. storage round-trip(naive local -> UTC isoformat -> naive local)을 임시 DB로 직접 검증해 효과를 코드 리뷰+시뮬레이션만으로 확인.",
+        "commit": "e5488bf"
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "main_loop.py의 heartbeat.txt 쓰기(_touch_heartbeat)를 직접 write_text 대신 임시파일+rename(원자적 치환)으로 변경 — watchdog 판단의 유일한 근거인 파일이 쓰기 도중 크래시로 반쯤 쓰인 채 남는 것을 방지",
+        "role": "execution (선택 제안)",
+        "decision": "applied",
+        "reason": "구조적 버그 수정(비원자적 쓰기로 인한 watchdog 오탐 가능성 제거)이며 매매 판단에 영향 없음. fetch_all_minute_history()의 코인별 수집 스레드에서도 이 함수가 동시 호출될 수 있다는 점을 코드에서 확인해, 임시파일명에 PID+스레드ID를 넣어 동시 호출 간 덮어쓰기 경합까지 차단. 8개 스레드 동시 반복 호출 시뮬레이션으로 예외 없음/leftover 없음/최종 파일 항상 유효함을 검증.",
+        "commit": "8e71b61"
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "lstm_model.py build_features()의 vol_chg(거래량 pct_change) 피처에 이상치 클리핑(np.clip 상당, ±500%)을 추가해, 거래량 급증 구간에서 다른 피처(0~1 또는 스케일 제거됨) 대비 무제한으로 커지는 값이 LSTM 은닉상태를 과도하게 흔드는 문제를 완화",
+        "role": "lstm (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "매매 핵심 판단(진입/청산 조건, 임계값, 베팅 비율 등)이 아니라 모델 입력 전처리의 방어적 수치 안정화이며, 피처 차원/순서가 그대로라 기존 저장된 .pt 가중치와 호환되고 재학습이 필요 없음(스키마/모델 구조 변경 아님). 인위적 거래량 스파이크 주입 시뮬레이션으로 클리핑 동작과 피처 shape/컬럼 불변을 코드 리뷰만으로 명확히 검증. 확신구간 정확도에 대한 실제 영향은 운영 데이터 사후 관찰이 필요하다고 리포트 자신도 명시해, 그 관찰은 적용 여부 판단과 별개로 남겨둠.",
+        "commit": "073fcd7"
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "lstm_model.py build_features()에 ref_df(예: BTC 캔들) 기반 다른 코인 수익률(btc_ret)을 새 피처로 추가해 코인 간 상관관계를 모델 입력에 반영",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 스스로 명시했듯 입력 차원이 늘어 기존 저장된 .pt 가중치와 호환이 깨져 전체 코인 전체 재학습(파인튠 체인 초기화)이 필요한 변경 — 기준 5(운영 중단 없이는 어려운, 모델 구조/스키마급 변경 제외)에 해당해 반영하지 않음. 사람이 재학습 타이밍을 계획해 직접 적용할 것을 권장.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "strategies.py MACDStrategy.signal()/signal_series()에 recent_std 기반 데드밴드(hist_filter_k)를 추가해 횡보장에서의 whipsaw(연속 손바뀜 신호)를 줄임",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(진입/청산 조건)을 바꾸는 파라미터 변경이고, 리포트 자신이 '필터 민감도 k 튜닝 필요, 백테스트 필수'라고 명시 — 실제 운영 데이터 없이는 효과를 코드 리뷰만으로 검증할 수 없어 반영하지 않음. synthesizer도 Top3에서 보류 처리.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "ma_cross_rsi(long_window=26)와 macd_momentum(slow=26)의 추세 감지 시간축이 겹쳐 신호가 중복될 수 있어, 둘 중 하나의 window를 분리",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 빈도/수수료에 직결되는 파라미터 변경이며 리포트 자신이 '실제 운영 데이터 기반 백테스트 없이 수치만 바꾸면 오히려 성과가 악화될 수 있다'고 명시 — 반영 기준(코드 리뷰만으로 효과 검증 가능)을 충족하지 못해 보류. synthesizer도 Top3에서 보류 처리.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "4개 조건식 전략에 거래량 필터(min_volume_ratio)를 추가해 거래량 바닥 구간의 가짜 크로스/터치 신호를 억제",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단을 바꾸는 신규 파라미터 도입이며, 리포트 자신이 '임계값을 신중히 설정해야 하며 과도하게 보수적이면 신호 자체가 거의 발생하지 않을 위험'을 지적 — 백테스트 선행이 필요해 이번 회차에는 반영하지 않음. synthesizer도 Top3에서 보류 처리.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "portfolio.py buy()에 '이미 포지션 보유 중 + 진입가보다 하락' 가드를 추가해, 손절 전까지 같은 포지션에 추가 매수가 계속 들어가 손절 실현 손실액이 커지는 물타기 효과를 완화 (전략별 on/off 권장)",
+        "role": "risk (synthesizer Top3 #3)",
+        "decision": "skipped",
+        "reason": "매매 핵심 판단(포지션 보유 중 베팅 비중)을 직접 바꾸는 제안이고, synthesizer 리포트 스스로 '리스크 통제와 전략 효과성(눌림목 매수형 전략의 수익 기회)이 같은 코드 지점에서 충돌'하며 '전략별 on/off 스위치로 절충 권장'이라고 명시 — 어떤 전략이 의도적으로 눌림목 매수를 쓰는지는 코드 구조만으로 단정하기 애매하고 순이익에 미치는 영향은 실거래 손익 데이터로만 판단 가능해, 보수적으로 반영하지 않고 사람이 전략별 설계 의도를 직접 검토해 결정하도록 남겨둠.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "(코드 변경 아님) MAX_TRADE_FRACTION(0.9)이 문서 기준(0.5)보다 공격적인 상태로, 확신도 분포 로그를 더 쌓은 뒤 실제로 낮출지 판단",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "리포트 자신도 '지금 당장 코드를 바꾸라는 제안은 아님'이라 명시 — 적용/스킵 판단 대상이 아닌 관찰 권고. 참고용으로만 기록.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "(코드 변경 아님) 코인 균등배분(1/6)이 변동성 균형까지 보장하지 않을 수 있어, stop_loss_counts_by_coin() 로그로 실제 쏠림 여부를 계속 관찰",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '실제 운영 데이터를 봐야 판단 가능'이라 명시한 관찰 권고이며 구체적 코드 변경 제안이 없음 — 참고용으로만 기록.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "portfolios/trades/snapshots/slot_values의 '<전략>__<variant>' 합성키를 (strategy, variant) 복합 PK로 전환",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "4개 테이블 전체의 데이터 마이그레이션이 필요한 스키마 변경 — 기준 5(운영 중단 없이는 어려운 스키마 마이그레이션 제외)에 해당해 반영하지 않음. 리포트 자신도 '지금 스키마를 바꾸자는 것이 아니라 체크리스트에 남겨두는 정도로 충분'이라 명시.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "trades 테이블의 auto_vacuum=NONE으로 인한 디스크 미회수 문제에 대해, 별도 저빈도 유지보수 스크립트로 VACUUM 실행을 검토",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트 자신이 '실제 운영 중인 trading.db 파일 크기/freelist_count 추이를 몇 주~몇 달 관찰한 뒤 판단'하라고 명시한 사안이며, VACUUM은 DB 전체를 배타 잠궈 매매 사이클과 충돌할 위험이 있어 지금 코드를 바꿀 근거(실제 운영 데이터)가 없음 — 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0622",
+        "proposal": "stop_loss_counts_by_coin()/simultaneous_stop_events()에 (reason, timestamp) 복합 인덱스 추가 검토",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트 자신이 '손절 발생 비율이 크게 늘어나는 상황이 길어지면' 필요해질 수 있다고 조건부로만 제안했고, 현재는 손절 비율이 낮아 충분히 선택적이라고 명시 — 실제 운영 데이터(손절 빈도)로만 필요성을 판단할 수 있어 반영하지 않음.",
+        "commit": null
     }
 ]
