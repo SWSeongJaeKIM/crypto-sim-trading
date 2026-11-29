@@ -3686,5 +3686,101 @@
         "decision": "skipped",
         "reason": "판단 기준 2번에 해당 — 평균회귀 전략의 핵심 진입 조건을 바꾸는 변경이며, 리포트 스스로 '전략 성격이 모호해질 수 있다'는 부작용을 밝히고 실제 수익성 개선 여부는 운영 데이터로만 판단 가능하다고 결론 내림(리포트 원문: '이 리포트에서는 결론 내리지 않음'). 코드 리뷰만으로 반영 여부를 확정할 수 없어 보류.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "storage: 호출부 없는 죽은 함수 prediction_accuracy() 삭제 + 이 함수 전용으로 만들었던 idx_predictions_coin_resolved_time / idx_predictions_resolved_time 인덱스 제거 (predictions INSERT 핫패스 쓰기 비용 절감, storage.py 660~675, 202~219행)",
+        "role": "storage",
+        "decision": "applied",
+        "reason": "판단 기준 1번(명백한 비효율/죽은 코드 제거)에 해당하고, 저장소 전체(dashboard.py/main_loop.py/retrain_now.py/verify_ledger.py)에서 호출부가 없음을 직접 확인함. DROP INDEX는 기존 DB에도 안전하게 적용되고 매매 로직에는 영향이 없어 리스크 낮음. 메모리 SQLite에 두 인덱스를 미리 만든 뒤 실제 SCHEMA 스크립트 적용으로 드롭되는지 시뮬레이션 검증함.",
+        "commit": "c9f16d5"
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "execution: data_fetcher.py _http_get_json의 재시도 예외 튜플에 ssl.SSLError 추가 (응답 수신 중 TLS 에러도 다른 네트워크 에러와 동일하게 재시도되도록, data_fetcher.py 173~175행)",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "판단 기준 1번(예외처리 누락 버그 수정)에 해당. 기존에 이미 같은 이유로 ConnectionError/http.client.HTTPException을 추가했던 패턴과 동일한 카테고리의 공백이고, 호출부가 코인 단위로 격리돼 있어 기존 동작을 깨뜨릴 위험이 낮음. urlopen을 모킹해 ssl.SSLError가 재시도 끝에 성공하는 흐름을 스크립트로 검증함.",
+        "commit": "f902f1d"
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "execution: main_loop.py 재학습 백오프 중 \"다음 재학습까지 0초\" 오표시 수정 — time_until_next_retrain()이 _retrain_backoff_until을 반영하도록 backoff_until 파라미터 추가 (main_loop.py 429~458, 1311행)",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "판단 기준 1번(로그/표시 버그 수정)에 해당하고 매매/재학습 판단 로직에는 영향이 없는 순수 표시용 변경. 함수 시그니처가 바뀌지만 저장소 전체에서 호출부가 main() 내 1곳뿐임을 확인해 같이 수정함. 함수 본문을 그대로 추출해 백오프 없음/진행 중/만료/재학습 완료 직후 4가지 경우 모두 기대한 값을 반환하는지 스크립트로 검증함.",
+        "commit": "8178e37"
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "synthesizer Top3 #3: 문서-코드 불일치 정리 — analysis_team/roles.md의 \"재학습 하루 1회 + 30일\" 및 \"TRADE_FRACTION 50% 고정\" 설명을 실제 코드(하루 10회 + 90일, 20~90% 동적 베팅)에 맞게 갱신",
+        "role": "synthesizer",
+        "decision": "skipped",
+        "reason": "제안 대상이 analysis_team/roles.md로, 이 스케줄 작업의 범위 제약(\"analysis_team/ 폴더 자체는 건드리지 않는다\")에 해당해 반영하지 않음. local/README.md는 이미 '예전에는 50%... 지금은 확신도 기반 20~90%'로 과거형을 써서 현재 코드와 일치함을 직접 확인함 — 수정이 필요한 쪽은 analysis_team 자신의 roles.md뿐이라, 분석팀 운영자가 직접 갱신해야 할 사안으로 남겨둠.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "strategy: 4개 조건식에 거래량(volume) 기반 최소 거래량 필터(volume_ok) 추가 — 저유동성 구간 BUY/SELL을 HOLD로 억제 (strategies.py 58행 부근 + 142, 225, 300, 372행)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 진입/청산 조건 자체를 바꾸는 매매 핵심 판단 변경이며, 리포트 스스로 'min_ratio 값은 반드시 백테스트로 조정 필요'하고 '코드만으로는 적정값 판단 불가'라고 명시함. 운영 데이터(거래 빈도/학습 샘플 수 변화) 없이는 효과를 검증할 수 없어 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "strategy: signal_series()로 4개 전략의 BUY/SELL 신호 시계열 간 상관계수를 구하는 오프라인 분석 스크립트 실행 — 상관계수 0.7 이상이면 그 중 하나를 다른 계열로 교체 검토",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "제안 자체가 '교체 여부는 실거래 데이터 기반 백테스트 없이 결정해서는 안 됨'이라고 명시한 분석/측정 과제이며, 코드 변경이 아니라 다음 라운드의 측정 계획에 해당함. 판단 기준 4번(운영 데이터로만 판단 가능하다고 리포트 자신이 명시)에 해당해 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "strategy: 4개 조건식 파라미터(단기/장기 이평, RSI, BB, MACD, 추세추종 윈도우)를 1분봉용으로 재튜닝 — 2026-11-22부터 추적 중인 기존 이슈 재확인",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "이미 이전 라운드(2026-11-22)부터 추적 중인 이슈이고 이번 라운드에 새로운 근거나 구체적 수치 제안이 추가되지 않음. 매매 핵심 판단(윈도우 길이)이라 판단 기준 2번에 해당하며 백테스트 선행 필요 — 계속 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "strategy: 볼린저 밴드 자기팽창으로 인한 bollinger_rsi 평균회귀 진입 반응 지연 — 급등락 직후 밴드가 가격보다 빠르게 벌어져 진입이 늦어지거나 안 걸릴 수 있음",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트의 '구체적 제안' 항목에 이 문제에 대한 실행 가능한 코드 수정안이 제시되지 않아(관측만 있고 제안 없음), 반영할 구체적 변경사항이 없음. 다음 라운드에서 구체안이 나오면 재검토.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "risk: 포트폴리오 전체(6코인 합산) 차원의 손실 제한(서킷브레이커) 도입 — max_drawdown_pct가 임계값(예 20%)을 넘으면 신규 진입(apply_buy_signal/apply_sell_signal)을 일시 중단",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 진입 여부 자체를 바꾸는 매매 핵심 판단이며, 리포트가 '임계값을 너무 낮게 잡으면 회복 국면 저점 매수 기회를 놓쳐 리셋 주기 내 성과가 오히려 낮아질 수 있다'는 트레이드오프를 명시함. 적정 임계값은 실제 드로다운 분포(운영 데이터) 없이는 코드 리뷰만으로 정할 수 없어 보류 — 다음에 사람이 직접 판단 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "risk: 코인별 변동성에 따라 STOP_LOSS_PCT를 차등 적용 (예: BTC 6%, DOGE 12%) — 이미 쌓이고 있는 stop_loss_counts_by_coin 로그 근거",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 손절 기준 자체를 바꾸는 매매 핵심 판단이며, 구체적 수치(코인별 %)는 과거 변동성 추정이 필요하고 리포트 스스로 '추정 로직 검증이 추가로 필요하다'고 명시함. 코드 리뷰만으로 각 코인의 적정 손절%를 확정할 수 없어 보류 — 로그가 더 쌓인 뒤 사람이 직접 판단 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "lstm: FEATURE_COLS에 코인 간 상관관계 피처(예: btc_ret) 또는 시간대(minute-of-day sin/cos) 피처 추가",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "판단 기준 3번(기존 동작을 깨뜨릴 위험)에 해당 — N_FEATURES가 바뀌면 기존 저장된 모든 코인의 .pt 가중치가 shape mismatch로 로드 불가능해져 전체 코인 최초 학습을 다시 거쳐야 하고, 그동안 해당 코인들의 LSTM 신호가 일시적으로 비게 된다고 리포트 스스로 명시함. 실제 성능 개선 여부도 운영 데이터(적중률 추이)로만 확인 가능해 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0223",
+        "proposal": "lstm: SEQ_LEN/hidden 크기 등 모델 용량 확대 실험",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '과소적합이라 단정하기보다 검증해볼 가치가 있는 지점' 정도로 평가하고, 모델 용량 확대가 오히려 노이즈 과적합 위험을 키울 수 있다고 명시함. 실제 효과는 운영 데이터(val_accuracy_confident 추이)로만 판단 가능해 코드 리뷰만으로 반영 여부를 결정할 수 없어 보류.",
+        "commit": null
     }
 ]
