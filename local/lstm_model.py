@@ -139,11 +139,23 @@ class LSTMClassifier(nn.Module):
     def __init__(self, n_features: int = N_FEATURES, hidden: int = 32, layers: int = 1):
         super().__init__()
         self.lstm = nn.LSTM(n_features, hidden, num_layers=layers, batch_first=True)
+        # Dropout(0.1)은 학습 신호가 원래 얇은(val_accuracy 54~62% 수준) 이 모델에
+        # 과적합 방지용 정규화 여지가 전혀 없던 것을 보완하는 저비용 안전장치다.
+        # nn.Dropout 자체는 학습 파라미터가 없어 state_dict에 키를 추가하지 않지만,
+        # head 안의 nn.Sequential에 끼워 넣으면 뒤따르는 Linear들의 인덱스가 밀려
+        # (head.0/head.2 -> head.1/head.3) 기존에 저장된 .pt 체크포인트와
+        # load_state_dict가 키 불일치로 깨진다 — 그래서 head 밖, lstm 출력과 head
+        # 사이에 별도 속성으로 둬서 head의 Linear 인덱스(및 키 이름)를 그대로
+        # 유지한다. model.eval() 상태(추론/predict_proba)에서는 자동으로 비활성화
+        # 되므로 추론 결과에는 영향이 없다 (analysis_team lstm 리포트
+        # 2026-11-29_0318 발견점 #3/구체적 제안).
+        self.dropout = nn.Dropout(0.1)
         self.head = nn.Sequential(nn.Linear(hidden, 16), nn.ReLU(), nn.Linear(16, 1))
 
     def forward(self, x):
         out, _ = self.lstm(x)
         last = out[:, -1, :]
+        last = self.dropout(last)
         return self.head(last).squeeze(-1)  # logit
 
 
@@ -209,7 +221,11 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
 
     # 파인튠(이어학습)일 때만 더 낮은 학습률을 쓴다 — 최초 학습은 lr 그대로.
     effective_lr = (finetune_lr if finetune_lr is not None else lr / 3) if resumed_from_existing else lr
-    opt = torch.optim.Adam(model.parameters(), lr=effective_lr)
+    # weight_decay(L2 정규화)도 head의 Dropout(0.1)과 같은 목적의 저비용
+    # 안전장치다. 과적합 방향으로 움직이면 기존 VAL_ACC_ROLLBACK_THRESHOLD
+    # 기반 롤백(아래)이 자동으로 걸러준다 (analysis_team lstm 리포트
+    # 2026-11-29_0318 발견점 #3/구체적 제안).
+    opt = torch.optim.Adam(model.parameters(), lr=effective_lr, weight_decay=1e-5)
     loss_fn = nn.BCEWithLogitsLoss()
 
     X_train_t = torch.from_numpy(X_train).to(DEVICE)
