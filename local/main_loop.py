@@ -539,6 +539,54 @@ def last_predictions_prune_date_from_storage(conn) -> str | None:
     return meta.get("date")
 
 
+def retrain_backoff_until_from_storage(conn) -> datetime | None:
+    """storage에 저장된 retrain_backoff_until 메타(UTC timestamp)를 읽어서,
+    naive 로컬 datetime으로 변환해 반환한다 (last_retrain_at_from_storage와
+    동일한 패턴).
+
+    _retrain_backoff_until은 지금까지 메모리(전역 변수)에만 있어서, OOM 등으로
+    프로세스가 죽어 watchdog이 재시작하면 백오프가 통째로 사라졌다. 재학습이
+    지속적으로 실패하는 상황(예: 디스크 꽉 참, 모델 저장 권한 문제)에서는
+    "크래시 -> 재시작 -> 백오프 없이 즉시 재시도 -> 재크래시" 루프에 빠져,
+    재학습 동안 매매 사이클(신호 계산, 손절/강제청산 체크)이 멈추는 구간이
+    무한정 반복될 수 있었다 (analysis_team execution 리포트 2026-11-29_0622
+    발견점 #1, synthesizer Top3 #1). 기록이 없거나 파싱 실패 시 None(백오프
+    없음)."""
+    meta = storage.get_meta(conn, "retrain_backoff_until")
+    if not meta or not meta.get("timestamp"):
+        return None
+    try:
+        ts = datetime.fromisoformat(meta["timestamp"])
+    except (TypeError, ValueError):
+        return None
+    if ts.tzinfo is not None:
+        ts = ts.astimezone().replace(tzinfo=None)  # UTC -> 로컬 타임존(naive)
+    return ts
+
+
+def _persist_retrain_backoff_until(backoff_until: datetime | None) -> None:
+    """_retrain_backoff_until 전역 변수를 storage에도 반영해, 재시작 후에도
+    retrain_backoff_until_from_storage()로 복원할 수 있게 한다. last_lstm_train과
+    동일하게 "진단/보조 기능" 취급 — 저장 실패는 경고만 남기고 삼켜서 매매
+    사이클 자체를 막지 않는다. backoff_until=None이면 메타의 timestamp도
+    None으로 지워, 이전에 걸려 있던(이미 해제된) 백오프가 재시작 후 잘못
+    복원되지 않게 한다 (analysis_team execution 리포트 2026-11-29_0622
+    발견점 #1/#2, synthesizer Top3 #1)."""
+    try:
+        with storage.connect() as conn:
+            storage.set_meta(conn, "retrain_backoff_until", {
+                "timestamp": (
+                    backoff_until.astimezone(timezone.utc).isoformat()
+                    if backoff_until is not None else None
+                ),
+            })
+    except Exception as e:
+        log.warning(
+            "retrain_backoff_until 메타 저장 실패 (이번 프로세스가 살아있는 동안은 "
+            f"메모리상의 백오프가 그대로 적용됨, 재시작 시에만 복원이 안 될 수 있음): {e}"
+        )
+
+
 def confidence_to_trade_fraction(confidence: float) -> float:
     """확신도(0.0~1.0)를 실제 베팅 비율(MIN_TRADE_FRACTION~MAX_TRADE_FRACTION)로
     변환. 확신도가 낮아도 0으로 만들지 않는 이유: 신호 자체(BUY/SELL)는 이미
@@ -1185,7 +1233,18 @@ def main():
         try:
             retrain_lstm()  # 이 안에서 last_lstm_train 메타를 저장함 (내부에서 짧게 connect)
         except Exception as e:
-            log.exception(f"최초 LSTM 학습 중 에러 (LSTM 없이 조건식 전략만으로 계속 진행): {e}")
+            # while 루프 안의 재학습 실패(아래 1255행 근처)는 _RETRAIN_FAILURE_BACKOFF를
+            # 거는데, 최초(bootstrap) 학습은 실패해도 백오프를 걸지 않아 바로 아래
+            # "while 루프 진입 -> retrain_is_due(None)이 True -> 즉시 재시도"로 이어지는
+            # 공백이 있었다(최소 1회분의 "보호 없는 즉시 재시도"). 같은 백오프를 걸어
+            # while 루프와 동일하게 보호한다 (analysis_team execution 리포트
+            # 2026-11-29_0622 발견점 #2, synthesizer Top3 #1).
+            _retrain_backoff_until = datetime.now() + _RETRAIN_FAILURE_BACKOFF
+            _persist_retrain_backoff_until(_retrain_backoff_until)
+            log.exception(
+                f"최초 LSTM 학습 중 에러 (LSTM 없이 조건식 전략만으로 계속 진행) — "
+                f"{_retrain_backoff_until.strftime('%H:%M:%S')}까지는 재시도하지 않습니다: {e}"
+            )
         finally:
             _in_retrain = False
             _warned_missing_model.clear()  # 학습을 시도했으니 결손 상태가 바뀌었을 수 있어 경고 기록 초기화
@@ -1205,12 +1264,23 @@ def main():
         with storage.connect() as conn:
             last_retrain_at = last_retrain_at_from_storage(conn)
             last_prune_date = last_predictions_prune_date_from_storage(conn)
+            # last_retrain_at과 마찬가지로 메모리가 아니라 storage에서 복원한다 —
+            # 그렇지 않으면 재학습이 반복 실패하는 도중 프로세스가 재시작될 때마다
+            # (예: OOM으로 죽어 watchdog이 재기동) 백오프가 초기화돼 버려, "크래시 ->
+            # 백오프 없이 즉시 재시도 -> 재크래시" 루프에 빠질 수 있었다
+            # (analysis_team execution 리포트 2026-11-29_0622 발견점 #1,
+            # synthesizer Top3 #1).
+            _retrain_backoff_until = retrain_backoff_until_from_storage(conn)
     except Exception as e:
         log.exception(f"마지막 재학습/prune 기록 조회 중 에러 (초기값 없이 계속 진행): {e}")
         last_retrain_at = None
         last_prune_date = None
+        _retrain_backoff_until = None
     if last_retrain_at:
         log.info(f"마지막 LSTM 재학습: {last_retrain_at} (저장된 기록 기준)")
+    if _retrain_backoff_until and _retrain_backoff_until > datetime.now():
+        log.info(f"재학습 실패 백오프가 저장된 기록 기준으로 아직 유효합니다 — "
+                 f"{_retrain_backoff_until.strftime('%H:%M:%S')}까지는 재학습을 재시도하지 않습니다.")
     log.info(f"LSTM 재학습 스케줄: 매일 {', '.join(f'{h:02d}:{m:02d}' for h, m in RETRAIN_TIMES_LOCAL)} (하루 {len(RETRAIN_TIMES_LOCAL)}회)")
 
     while not _stop:
@@ -1287,8 +1357,10 @@ def main():
                 if any_trained:
                     last_retrain_at = now_local
                     _retrain_backoff_until = None
+                    _persist_retrain_backoff_until(None)
                 else:
                     _retrain_backoff_until = datetime.now() + _RETRAIN_FAILURE_BACKOFF
+                    _persist_retrain_backoff_until(_retrain_backoff_until)
                     log.warning(
                         "이번 재학습 슬롯 전체 실패 — last_retrain_at을 갱신하지 않지만, "
                         f"{_retrain_backoff_until.strftime('%H:%M:%S')}까지는 재시도하지 않고 "
@@ -1296,6 +1368,7 @@ def main():
                     )
             except Exception as e:
                 _retrain_backoff_until = datetime.now() + _RETRAIN_FAILURE_BACKOFF
+                _persist_retrain_backoff_until(_retrain_backoff_until)
                 log.exception(
                     f"LSTM 재학습 중 에러: {e} — "
                     f"{_retrain_backoff_until.strftime('%H:%M:%S')}까지는 재시도하지 않고 "
