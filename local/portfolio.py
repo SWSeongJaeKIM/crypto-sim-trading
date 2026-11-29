@@ -98,6 +98,18 @@ class CoinSlot:
     # 생긴다(가격이 계속 올라도 평균 진입가가 같이 올라가 손절선이 뒤로 밀림).
     short_first_entry_price_krw: float = 0.0
     short_margin_krw: float = 0.0     # 숏에 걸어둔 마진(현금에서 분리해 보관 중인 금액)
+    # cumulative(누적, 리셋 없음) 포트폴리오에서 이 코인 슬롯이 초반에 크게
+    # 손실(+수수료 누적)을 보면 cash_krw가 0에 가까워져, 이후 매수 신호가
+    # 나와도 buy()가 조용히 False만 반환해 사실상 거래가 불가능해지는
+    # "죽은 슬롯" 상태가 생길 수 있다. "코인이 죽은" 것과 "자금이 죽은" 것을
+    # 구분할 지표가 없었다 (analysis_team risk 리포트 2026-11-29_1818 발견점
+    # #3, 구체적 제안 #3, synthesizer Top3 #3). buy()에서 cash_krw가 코인당
+    # 초기 배분의 5% 미만으로 떨어지면 이 플래그를 한 번만 True로 바꾸고,
+    # 그 시점의 Trade.reason에 경고 태그를 남겨 dashboard/로그에서 식별 가능하게
+    # 한다 — 자동 리밸런싱 등 매매 판단에는 전혀 영향을 주지 않는 관측용
+    # 플래그다. 기존 저장 문서에는 이 필드가 없지만 기본값 False로 from_doc()에서
+    # 자연히 채워지므로 마이그레이션이 필요 없다.
+    cash_depleted_warned: bool = False
 
 
 @dataclass
@@ -162,11 +174,17 @@ class Portfolio:
         slot.cash_krw -= spend
         slot.cash_krw -= fee
         self.total_fees_krw += fee
+        _depleted_tag = ""
+        if not slot.cash_depleted_warned:
+            _per_coin_initial = self.initial_capital_krw / len(self.slots) if self.slots else 0.0
+            if _per_coin_initial > 0 and slot.cash_krw < _per_coin_initial * 0.05:
+                slot.cash_depleted_warned = True
+                _depleted_tag = " [자금 고갈 경고: 슬롯 현금이 코인당 초기배분의 5% 미만]"
         self.new_trades.append(Trade(
             timestamp=datetime.now(timezone.utc).isoformat(),
             coin=coin, side="BUY", price_krw=price_krw, qty=qty,
             amount_krw=spend, cash_after=slot.cash_krw,
-            reason=f"{reason} [수수료 {fee:,.0f}원]",
+            reason=f"{reason} [수수료 {fee:,.0f}원]{_depleted_tag}",
         ))
         self.trade_count += 1
         self.updated_at = datetime.now(timezone.utc).isoformat()
