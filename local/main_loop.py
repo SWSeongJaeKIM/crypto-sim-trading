@@ -22,6 +22,7 @@ Claude/인터넷상의 AI를 전혀 호출하지 않는다. 이 파일 하나를
 
 from __future__ import annotations
 
+import json
 import logging
 import logging.handlers
 import signal
@@ -290,6 +291,45 @@ signal.signal(signal.SIGTERM, _handle_sigint)
 
 HEARTBEAT_PATH = Path(__file__).parent / "heartbeat.txt"
 
+# set_progress()가 DB 저장 자체에 실패했을 때(예: "database is locked")
+# 남기는 파일. 이 실패는 지금까지 log.warning(exc_info=True)로 콘솔/
+# run.log에만 남고 대시보드 화면에는 전혀 보이지 않아서, 사용자가 콘솔을
+# 계속 보고 있지 않으면 DB 경합이 잦아지고 있다는 걸 알 방법이 없었다.
+# storage.set_meta()가 실패한 바로 그 상황이라 DB에는 쓸 수 없으므로,
+# heartbeat.txt와 동일하게 파일 하나에 마지막 실패 내용만 덮어써서 남긴다
+# (대시보드는 이 파일의 존재/최신 여부만 읽으면 되고, main_loop는 DB와
+# 무관하게 항상 쓸 수 있다).
+DB_ERROR_PATH = Path(__file__).parent / "last_db_error.json"
+
+
+def _record_db_error(context: str, exc: Exception) -> None:
+    """DB 저장 실패를 last_db_error.json에 기록 (대시보드가 읽어서 표시).
+    이 함수 자체의 실패는 절대 매매 사이클을 막아서는 안 되므로 전부 삼킨다."""
+    try:
+        DB_ERROR_PATH.write_text(
+            json.dumps(
+                {
+                    "context": context,
+                    "error": str(exc),
+                    "error_type": type(exc).__name__,
+                    "occurred_at": datetime.now(timezone.utc).isoformat(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _clear_db_error() -> None:
+    """다음 저장이 성공하면 이전 에러 표시를 지운다 (대시보드에 해묵은
+    경고가 계속 떠 있지 않도록)."""
+    try:
+        DB_ERROR_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
 
 def _touch_heartbeat() -> None:
     """watchdog.bat가 "멈췄는지"를 판단하는 유일한 근거. SQLite를 매번 열어
@@ -329,8 +369,10 @@ def set_progress(stage: str, detail: str = "", **extra) -> None:
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 **extra,
             })
-    except Exception:
+        _clear_db_error()  # 이번 저장이 성공했으니 이전에 남겨둔 에러 표시가 있다면 지운다
+    except Exception as e:
         log.warning("set_progress(%r) 저장 실패 — 매매 사이클은 계속 진행", stage, exc_info=True)
+        _record_db_error(f"set_progress({stage!r})", e)
 
 
 def portfolio_key(strategy_name: str, mode: str) -> str:

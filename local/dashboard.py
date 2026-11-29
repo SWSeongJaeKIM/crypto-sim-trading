@@ -20,6 +20,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string
 
@@ -29,6 +30,50 @@ import storage
 import verify_ledger
 
 app = Flask(__name__)
+
+# main_loop.py의 DB_ERROR_PATH와 동일 경로. set_progress()가 "database is
+# locked" 등으로 저장에 실패하면 이 파일에 마지막 실패 내용을 남기고,
+# 다음 저장이 성공하면 지운다 — 대시보드는 이 파일 존재 여부만 보고
+# "최근 DB 저장 실패가 있었다"는 걸 화면에 표시한다 (main_loop.py와
+# 파일 하나로만 연결되므로 DB가 잠겨 있어도 항상 읽을 수 있다).
+DB_ERROR_PATH = Path(__file__).parent / "last_db_error.json"
+
+
+def get_last_db_error() -> dict | None:
+    """최근 DB 저장 실패 기록을 읽는다. 파일이 없거나(=에러 없음) 손상됐으면
+    None — 이 표시 기능 자체가 대시보드를 고장내지 않도록 예외를 삼킨다."""
+    if not DB_ERROR_PATH.exists():
+        return None
+    try:
+        return json.loads(DB_ERROR_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def get_lstm_model_status() -> list[dict]:
+    """코인별로 지금 '쓰고 있는' LSTM 모델의 실제 상태를 조회.
+    model_info(아키텍처 고정값)와 달리 이건 코인마다 다른 실시간 상태다:
+    모델 파일이 있는지/로드되는지, 파인튠을 몇 번 이어왔는지, 메타 파일의
+    마지막 학습 시각. can_load_model()은 0바이트/손상 파일까지 걸러준다
+    (lstm_model.py의 can_load_model 문서화 참고)."""
+    statuses = []
+    for coin in portfolio.COINS:
+        meta_path = lstm_model.MODEL_DIR / f"{coin}_lstm_meta.json"
+        meta = {}
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                meta = {}
+        statuses.append({
+            "coin": coin,
+            "has_model": lstm_model.can_load_model(coin),
+            "finetune_chain_length": lstm_model.get_finetune_chain_length(coin),
+            "last_trained_at": meta.get("timestamp"),
+            "last_val_accuracy": meta.get("val_accuracy"),
+            "last_val_accuracy_confident": meta.get("val_accuracy_confident"),
+        })
+    return statuses
 
 GITHUB_RAW_BASE = "https://raw.githubusercontent.com/SWSeongJaeKIM/crypto-sim-trading/main"
 GITHUB_API_CONTENTS = "https://api.github.com/repos/SWSeongJaeKIM/crypto-sim-trading/contents/analysis_team/reports"
@@ -196,6 +241,8 @@ PAGE = """
   <div class="tab-page active" id="tab-trading">
     <div class="sub" id="status">불러오는 중...</div>
     <div class="progress-bar"><span class="dot dot-idle" id="progress-dot"></span><span id="progress-text">상태 확인 중...</span></div>
+    <div id="db-error-banner" style="display:none; background:#3a1f1f; color:#f87171; border:1px solid #7f1d1d; border-radius:8px; padding:8px 12px; font-size:12px; margin-bottom:10px;"></div>
+    <div id="lstm-status-line" style="color:#9aa0a6; font-size:12px; margin-bottom:16px;"></div>
 
     <h3>📅 7일 리셋 포트폴리오 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(7일마다 1000만원으로 초기화 — 최근 성과 비교용, 카드를 누르면 코인별 보유 현황이 펼쳐집니다)</span></h3>
     <div class="cards" id="cards-reset"></div>
@@ -309,6 +356,42 @@ function tickProgressDisplay() {
     `[${stageLabel}] ${p.detail || ''}` + (ageLabel ? ` (${ageLabel})` : '') +
     (staleWarning ? ' ⚠ 응답 없음 — 멈췄을 수 있음 (watchdog 사용 시 자동 재시작됨)' : '');
 }
+
+// main_loop.py가 set_progress() 저장 중 "database is locked" 등으로 실패하면
+// last_db_error.json에 남긴 내용을 그대로 보여준다. 다음 저장이 성공하면
+// main_loop.py가 그 파일을 지우므로, 여기서도 자연히 배너가 사라진다.
+function renderDbErrorBanner(err) {
+  const banner = document.getElementById('db-error-banner');
+  if (!err) {
+    banner.style.display = 'none';
+    return;
+  }
+  const when = err.occurred_at ? new Date(err.occurred_at).toLocaleString() : '-';
+  banner.style.display = 'block';
+  banner.innerText =
+    `⚠ DB 저장 실패 (${when}) — ${err.context || ''}: ${err.error_type || ''} ${err.error || ''}`
+    + ` · 매매 사이클 자체는 계속 진행 중이며, 다음 저장이 성공하면 이 경고는 자동으로 사라집니다.`;
+}
+
+// "지금 쓰고 있는 LSTM 모델"이 코인별로 어떤 상태인지 한 줄 요약.
+// model-info-card(verify 탭)는 아키텍처 고정값만 보여주고, 이건 실시간
+// 학습 상태(파인튠 횟수, 마지막 학습 시각, 모델 파일 존재 여부)를 보여준다.
+function renderLstmStatusLine(statusList) {
+  const el = document.getElementById('lstm-status-line');
+  if (!statusList || statusList.length === 0) {
+    el.innerText = '';
+    return;
+  }
+  const parts = statusList.map(s => {
+    if (!s.has_model) return `${s.coin}: 모델 없음(최초 학습 대기)`;
+    const acc = s.last_val_accuracy !== null && s.last_val_accuracy !== undefined
+      ? (s.last_val_accuracy * 100).toFixed(1) + '%' : '-';
+    const when = s.last_trained_at ? new Date(s.last_trained_at).toLocaleString() : '-';
+    return `${s.coin}: 파인튠 ${s.finetune_chain_length}회 · 정확도 ${acc} · ${when}`;
+  });
+  el.innerText = '🧠 현재 모델: ' + parts.join(' | ');
+}
+
 const expandedCards = new Set();  // 펼쳐진 카드 키("<mode>__<strategy>") 집합. 15초마다 새로고침해도 펼친 상태가 유지되게 한다.
 
 function toggleCardDetail(cardKey) {
@@ -693,6 +776,8 @@ async function load() {
 
   lastProgress = d.progress || {};
   tickProgressDisplay();
+  renderDbErrorBanner(d.last_db_error);
+  renderLstmStatusLine(d.lstm_status);
 
   lastFullData = d;
   renderCards('cards-reset', 'reset');
@@ -985,12 +1070,19 @@ def api_data():
     # 스키마/데이터는 건드리지 않는 순수 조회이므로 connect() 블록 밖에서도 안전.
     db_size_mb = round(storage.db_file_size_mb(), 2)
 
+    # 아래 둘은 trading.db가 아니라 로컬 파일/모델 디렉터리를 보는 것이라
+    # 위 connect() 블록과 무관하게 항상 조회 가능 (DB가 잠겨 있어도 동작).
+    last_db_error = get_last_db_error()
+    lstm_status = get_lstm_model_status()
+
     return jsonify({"meta": meta, "progress": progress, "portfolios": portfolios,
                      "trades": trades, "trainings": trainings,
                      "prediction_accuracy": prediction_accuracy,
                      "stop_loss_counts": stop_loss_counts,
                      "simultaneous_stops": simultaneous_stops,
-                     "db_size_mb": db_size_mb})
+                     "db_size_mb": db_size_mb,
+                     "last_db_error": last_db_error,
+                     "lstm_status": lstm_status})
 
 
 if __name__ == "__main__":
