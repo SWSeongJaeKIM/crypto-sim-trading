@@ -442,12 +442,24 @@ def retrain_is_due(last_retrain_at) -> bool:
     return last_retrain_at < due_slot
 
 
-def time_until_next_retrain(last_retrain_at) -> timedelta:
+def time_until_next_retrain(last_retrain_at, backoff_until: datetime | None = None) -> timedelta:
     """다음 LSTM 재학습까지 남은 시간(표시용).
     아직 안 한 지나간 슬롯이 있으면 "0초"(지금 바로) — 실제로 다음 사이클에
     바로 돌아간다. 이미 가장 최근 슬롯까지 했으면 그 다음 슬롯(오늘 나머지
-    또는 내일 첫 슬롯)까지."""
+    또는 내일 첫 슬롯)까지.
+
+    backoff_until: 재학습 전면 실패 후 _retrain_backoff_until(최대 15분)이
+    세워져 있으면, retrain_is_due()는 여전히 True(마지막 성공 슬롯 기준)라
+    아래 "0초" 분기를 그대로 타 "다음 재학습까지 0초"가 매 사이클(1분 간격)
+    반복 출력됐다 — 실제로는 의도적으로 재시도를 쉬고 있는데도 운영자가
+    로그만 보면 "지금 바로 재학습해야 하는데 안 하고 있다"로 오인할 수 있는
+    표시 버그였다. backoff_until이 now_local보다 미래면 그때까지 남은 시간을
+    대신 반환한다(백오프 중에도 매매/재학습 로직 자체는 영향 없음 — 순수
+    표시용) (analysis_team execution 리포트 2026-11-29_0223 발견점 #2,
+    synthesizer Top3 #2)."""
     now_local = datetime.now()
+    if backoff_until is not None and now_local < backoff_until:
+        return backoff_until - now_local
     if retrain_is_due(last_retrain_at):
         return timedelta(seconds=0)
     upcoming = [t for t in _retrain_slots_today(now_local) if t > now_local]
@@ -1308,7 +1320,7 @@ def main():
             except Exception as e:
                 log.exception(f"predictions/snapshots 보관주기 정리 중 에러 (다음 사이클에 재시도): {e}")
 
-        retrain_left = _fmt_remaining(time_until_next_retrain(last_retrain_at))
+        retrain_left = _fmt_remaining(time_until_next_retrain(last_retrain_at, _retrain_backoff_until))
         analysis_left = _fmt_remaining(time_until_next_cloud_analysis())
         log.info(f"다음 LSTM 재학습까지 {retrain_left} | 다음 클라우드 분석팀 실행까지 {analysis_left}")
 
