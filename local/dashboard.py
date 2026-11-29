@@ -905,9 +905,19 @@ async function loadLiveStatus() {
 
     // 잔고 표시
     if (d.balance) {
+      const allowedSet2 = new Set(d.config.allowed_coins || []);
       const coinRows = Object.entries(d.balance.coins)
         .filter(([, v]) => v.balance > 0)
-        .map(([c, v]) => `<div>${c}: ${v.balance} (평단 ${Math.round(v.avg_buy_price).toLocaleString()}원)</div>`)
+        .map(([c, v]) => {
+          const base = `<div style="display:flex; align-items:center; gap:8px; margin-bottom:4px;">
+            <span>${c}: ${v.balance} (평단 ${Math.round(v.avg_buy_price).toLocaleString()}원)</span>`;
+          // 허용 목록에 있는 코인인데 봇이 거래를 못 하는(=봉이 산 걸로 인정 안 된) 잔고일 수 있으니
+          // 실행 중이 아닐 때만 "이 잔고를 봉 투자금으로 인정" 버튼을 보여준다.
+          const btn = (allowedSet2.has(c) && !d.config.running)
+            ? `<button onclick="adoptLiveBalance('${c}')" style="background:#374151; color:#e6e6e6; border:1px solid #4b5563; border-radius:5px; padding:3px 8px; font-size:11px; cursor:pointer;">이 잔고를 봉 투자금으로 인정</button>`
+            : '';
+          return base + btn + '</div>';
+        })
         .join('') || '<div style="color:#5b6472;">보유 코인 없음</div>';
       balanceEl.innerHTML = `<div style="font-size:15px; margin-bottom:8px;">KRW 현금: ${Math.round(d.balance.krw).toLocaleString()}원</div>${coinRows}`;
     } else if (d.balance_error) {
@@ -954,19 +964,45 @@ async function loadLiveChart() {
 
 // 외부 차트 라이브러리 없이 SVG로 직접 그린다 — 다른 탭(모의투자 등)도
 // 빌드 도구 없는 순수 JS/SVG 패턴을 쓰고 있어 그 방식을 그대로 따름.
+// 업비트 등 국내 거래소 관례를 따라 양봉(종가>=시가)은 빨강, 음봉은 파랑으로 표시.
+const UP_COLOR = '#c84a4a';   // 업비트 양봉색(빨강 계열, 다크 배경에 맞게 톤 조정)
+const DOWN_COLOR = '#3182f6'; // 업비트 음봉색(파랑 계열)
+
 function renderLiveCoinChart(coin, s, trades) {
-  const W = 760, H = 180, PAD_L = 55, PAD_R = 15, PAD_T = 15, PAD_B = 25;
-  const closes = s.close || [];
-  if (closes.length < 2) {
+  const W = 780, H = 260, PAD_L = 60, PAD_R = 15, PAD_T = 20, PAD_B = 28;
+  const opens = s.open || [], highs = s.high || [], lows = s.low || [], closes = s.close || [];
+  const n = closes.length;
+  if (n < 2) {
     return `<div class="card" style="margin-bottom:10px;"><b>${coin}</b> <span style="color:#9aa0a6;">캔들 데이터 부족</span></div>`;
   }
-  const minP = Math.min(...closes), maxP = Math.max(...closes);
-  const range = (maxP - minP) || 1;
-  const n = closes.length;
-  const xAt = i => PAD_L + (i / (n - 1)) * (W - PAD_L - PAD_R);
-  const yAt = p => PAD_T + (1 - (p - minP) / range) * (H - PAD_T - PAD_B);
 
-  const linePoints = closes.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p).toFixed(1)}`).join(' ');
+  const minP = Math.min(...lows), maxP = Math.max(...highs);
+  const range = (maxP - minP) || 1;
+  // 매수/매도 마커를 캔들 위/아래 바깥에 그릴 여유 공간을 가격축 범위에 더해준다
+  const padRange = range * 0.12;
+  const yMin = minP - padRange, yMax = maxP + padRange;
+  const yAt = p => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (H - PAD_T - PAD_B);
+
+  const plotW = W - PAD_L - PAD_R;
+  const slot = plotW / n;                 // 캔들 하나가 차지하는 가로 폭
+  const bodyW = Math.max(2, slot * 0.6);  // 캔들 몸통 폭(간격 40%는 비워둠 — 업비트 느낌)
+  const xAt = i => PAD_L + slot * (i + 0.5); // 캔들 i의 중심 x좌표
+
+  const candles = [];
+  for (let i = 0; i < n; i++) {
+    const o = opens[i], h = highs[i], l = lows[i], c = closes[i];
+    const up = c >= o;
+    const color = up ? UP_COLOR : DOWN_COLOR;
+    const x = xAt(i);
+    const yHigh = yAt(h), yLow = yAt(l);
+    const yOpen = yAt(o), yClose = yAt(c);
+    const bodyTop = Math.min(yOpen, yClose);
+    const bodyH = Math.max(1, Math.abs(yClose - yOpen)); // 시가=종가일 때도 최소 1px 보이게
+    candles.push(
+      `<line x1="${x}" y1="${yHigh}" x2="${x}" y2="${yLow}" stroke="${color}" stroke-width="1"/>` +
+      `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}"/>`
+    );
+  }
 
   // 체결 시각(ISO 문자열)을 가장 가까운 캔들 인덱스로 매핑해서 x좌표를 정한다.
   // 캔들 시각 배열(s.t)은 오름차순이라고 가정(fetch_all_latest_candles가 그렇게 반환).
@@ -978,30 +1014,47 @@ function renderLiveCoinChart(coin, s, trades) {
       const diff = Math.abs(times[i] - tradeMs);
       if (diff < best) { best = diff; idx = i; }
     }
-    const x = xAt(idx), y = yAt(tr.price);
+    const x = xAt(idx);
     const isBuy = tr.side === 'BUY';
-    const color = isBuy ? '#4ade80' : '#f87171';
-    const label = `${isBuy ? '매수' : '매도'} ${Math.round(tr.amount_krw).toLocaleString()}원 @ ${Math.round(tr.price).toLocaleString()}`;
-    const triangle = isBuy
-      ? `<path d="M ${x} ${y+9} L ${x-6} ${y+18} L ${x+6} ${y+18} Z" fill="${color}"><title>${label}</title></path>`
-      : `<path d="M ${x} ${y-9} L ${x-6} ${y-18} L ${x+6} ${y-18} Z" fill="${color}"><title>${label}</title></path>`;
-    return triangle;
+    // 캔들의 고가/저가 바깥에 마커를 찍어서 캔들 몸통과 겹치지 않게 함 — "어디서
+    // 매수했는지 보기 힘들다"는 피드백 반영, 화살표를 크고 또렷하게.
+    const y = isBuy ? yAt(lows[idx]) + 14 : yAt(highs[idx]) - 14;
+    const color = isBuy ? '#22c55e' : '#ef4444';
+    const label = `${isBuy ? '매수' : '매도'} ${Math.round(tr.amount_krw).toLocaleString()}원 @ ${Math.round(tr.price).toLocaleString()}원`;
+    const arrow = isBuy
+      ? `<path d="M ${x} ${y+11} L ${x-8} ${y-3} L ${x+8} ${y-3} Z" fill="${color}" stroke="#0b0d12" stroke-width="1"><title>${label}</title></path>`
+      : `<path d="M ${x} ${y-11} L ${x-8} ${y+3} L ${x+8} ${y+3} Z" fill="${color}" stroke="#0b0d12" stroke-width="1"><title>${label}</title></path>`;
+    return arrow;
   }).join('');
 
-  const lastPrice = closes[closes.length - 1];
-  const priceLabel = lastPrice >= 1000 ? Math.round(lastPrice).toLocaleString() : lastPrice.toFixed(2);
+  const lastClose = closes[n - 1];
+  const prevClose = closes[n - 2];
+  const chgPct = ((lastClose - prevClose) / prevClose * 100);
+  const chgColor = chgPct >= 0 ? UP_COLOR : DOWN_COLOR;
+  const priceLabel = lastClose >= 1000 ? Math.round(lastClose).toLocaleString() : lastClose.toFixed(2);
 
-  return `<div class="card" style="margin-bottom:10px;">
-    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+  // 가격축 그리드 라인 4개 (업비트처럼 격자 느낌)
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map(f => {
+    const y = PAD_T + f * (H - PAD_T - PAD_B);
+    const price = yMax - f * (yMax - yMin);
+    return `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#262a33" stroke-width="1"/>` +
+           `<text x="2" y="${(y + 4).toFixed(1)}" fill="#9aa0a6" font-size="10">${Math.round(price).toLocaleString()}</text>`;
+  }).join('');
+
+  return `<div class="card" style="margin-bottom:10px; background:#15171c;">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px;">
       <b>${coin}</b>
-      <span style="color:#9aa0a6; font-size:12px;">현재가 ${priceLabel}원</span>
+      <span style="color:${chgColor}; font-size:13px; font-weight:600;">${priceLabel}원 (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</span>
     </div>
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
-      <text x="${PAD_L}" y="${PAD_T}" fill="#9aa0a6" font-size="10">${Math.round(maxP).toLocaleString()}</text>
-      <text x="${PAD_L}" y="${H - PAD_B + 10}" fill="#9aa0a6" font-size="10">${Math.round(minP).toLocaleString()}</text>
-      <polyline points="${linePoints}" fill="none" stroke="#60a5fa" stroke-width="1.5"/>
+      ${gridLines}
+      ${candles.join('')}
       ${markers}
     </svg>
+    <div style="font-size:11px; color:#9aa0a6; margin-top:2px;">
+      <span style="color:${UP_COLOR};">■</span> 양봉&nbsp;&nbsp;<span style="color:${DOWN_COLOR};">■</span> 음봉&nbsp;&nbsp;
+      <span style="color:#22c55e;">▲</span> 봉 매수&nbsp;&nbsp;<span style="color:#ef4444;">▼</span> 봉 매도
+    </div>
   </div>`;
 }
 
@@ -1058,6 +1111,22 @@ async function stopLiveTrading() {
     await loadLiveStatus();
   } catch (e) {
     msgEl.innerText = '정지 중 네트워크 오류';
+  }
+}
+
+async function adoptLiveBalance(coin) {
+  const msgEl = document.getElementById('live-action-msg');
+  if (!confirm(`${coin}의 현재 보유 수량 전체를 봉 투자금으로 인정합니다. 이후 봉이 이 코인을 자유롭게 매수/매도할 수 있게 됩니다. 계속할까요?`)) return;
+  msgEl.innerText = `${coin} 인정 처리 중...`;
+  try {
+    const res = await fetch('/api/live/adopt_balance', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({coin}),
+    });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? d.note : `실패: ${d.error || ''}`;
+    await loadLiveStatus();
+  } catch (e) {
+    msgEl.innerText = '네트워크 오류';
   }
 }
 
@@ -1449,6 +1518,9 @@ def api_live_chart():
                 continue
             series[coin] = {
                 "t": [str(x) for x in df["open_time"].tolist()],
+                "open": [float(x) for x in df["open"].tolist()],
+                "high": [float(x) for x in df["high"].tolist()],
+                "low": [float(x) for x in df["low"].tolist()],
                 "close": [float(x) for x in df["close"].tolist()],
             }
 
@@ -1562,6 +1634,82 @@ def api_live_stop():
     config = ltc.load_config()
     ltc.stop_trading(config, reason="사용자 수동 정지")
     return jsonify({"ok": True, "note": "신규 주문이 중단됩니다 (최대 1분 내 반영, 기존 보유 포지션은 유지됩니다)."})
+
+
+# live_trading.py와 완전히 동일한 경로/형식을 쓴다 — 두 프로세스가 같은
+# live_trading_state.json을 공유해야 "이 코인은 봉이 산 것" 인정이 반영된다.
+# live_trading 모듈 자체를 import하지는 않는다: 그 모듈은 모듈 레벨에서
+# logging.basicConfig(루트 로거 전역 설정)를 실행해, import하는 순간 대시보드
+# 자체 로그 포맷까지 덮어써버리고, 애초에 "완전히 분리된 별도 프로세스"로
+# 설계한 의도와도 맞지 않는다.
+_LIVE_STATE_PATH = Path(__file__).parent / "live_trading_state.json"
+
+
+def _load_live_state() -> dict:
+    if not _LIVE_STATE_PATH.exists():
+        return {"invested_krw_by_coin": {}, "total_invested_krw": 0.0}
+    try:
+        return json.loads(_LIVE_STATE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"invested_krw_by_coin": {}, "total_invested_krw": 0.0}
+
+
+def _save_live_state(state: dict) -> None:
+    _LIVE_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@app.route("/api/live/adopt_balance", methods=["POST"])
+def api_live_adopt_balance():
+    """"이 코인, 지금 잔고를 봉 투자금으로 인정" 버튼.
+
+    사용자가 Start 이후 거래소 앱 등에서 직접 추가로 산 코인은, 봉 입장에서
+    "허용 목록엔 있지만 내가 산 적 없는 잔고"로 보여 영구히 거래가 막힌다
+    (run_cycle의 already_held and not this_loop_bought 분기). 이 버튼은 그
+    시점의 실제 평가금액을 invested_krw_by_coin에 등록해서, 이후로는 봉이
+    정상적으로 그 코인을 매매(필요하면 매도도) 할 수 있게 전환한다.
+
+    실행 중(running=True)에는 막는다 — 루프가 같은 순간에 state 파일을
+    읽고 있을 수 있어, 쓰기가 겹치면 그 사이클의 투입금액 계산이 꼬일 수
+    있기 때문이다. 먼저 Stop 하고 눌러야 한다."""
+    config = ltc.load_config()
+    if config.running:
+        return jsonify({"error": "실행 중에는 인정할 수 없습니다. 먼저 정지(Stop)하세요."}), 400
+
+    body = request.get_json(force=True, silent=True) or {}
+    coin = body.get("coin")
+    if coin not in ltc.ALL_COINS:
+        return jsonify({"error": "알 수 없는 코인입니다."}), 400
+    if coin not in (config.allowed_coins or []):
+        return jsonify({"error": "거래 허용 목록에 없는 코인입니다. 먼저 설정에서 허용 코인으로 추가하세요."}), 400
+    if not config.has_credentials:
+        return jsonify({"error": "업비트 API 키가 설정되어 있지 않습니다."}), 400
+
+    try:
+        client = upbit_client.UpbitClient(upbit_client.UpbitCredentials(config.access_key, config.secret_key))
+        coin_balances = client.get_coin_balances()
+        price = client.get_current_price(upbit_client.to_market_code(coin))
+    except upbit_client.UpbitAPIError as e:
+        return jsonify({"error": f"업비트 조회 실패: {e.name} {e.message}"}), 400
+
+    bal = coin_balances.get(coin, {}).get("balance", 0)
+    if bal <= 0:
+        return jsonify({"error": f"{coin} 보유 수량이 0입니다. 인정할 잔고가 없습니다."}), 400
+
+    estimated_value = bal * price
+    state = _load_live_state()
+    invested = state.setdefault("invested_krw_by_coin", {})
+    invested[coin] = estimated_value
+    state["total_invested_krw"] = sum(invested.values())
+    _save_live_state(state)
+
+    return jsonify({
+        "ok": True,
+        "coin": coin,
+        "balance": bal,
+        "estimated_value_krw": estimated_value,
+        "note": f"{coin} 보유 수량 {bal}개(약 {estimated_value:,.0f}원)를 봉 투자금으로 인정했습니다. "
+                f"다음 Start부터 이 코인을 자유롭게 매매합니다.",
+    })
 
 
 if __name__ == "__main__":
