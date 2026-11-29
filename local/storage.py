@@ -199,15 +199,23 @@ CREATE TABLE IF NOT EXISTS predictions (
     actual_price REAL,
     correct INTEGER
 );
--- prediction_accuracy()가 "WHERE resolved=1 [AND coin=?] ORDER BY predicted_at DESC
--- LIMIT ?"를 실행하는데, 기존 idx_predictions_coin(coin, predicted_at DESC)과
--- idx_predictions_unresolved(resolved)만으로는 resolved 필터 + 정렬을 한 인덱스로
--- 커버하지 못해 predictions가 계속 쌓일수록 정렬 비용이 커졌다. 기존 두 인덱스를
--- 대체하는 복합 인덱스로 교체 (analysis_team 리포트 2026-11-16_1521_storage.md).
+-- (과거 설계 참고용) prediction_accuracy()가 "WHERE resolved=1 [AND coin=?]
+-- ORDER BY predicted_at DESC LIMIT ?"를 실행하던 시절, 기존
+-- idx_predictions_coin(coin, predicted_at DESC)과 idx_predictions_unresolved
+-- (resolved)만으로는 resolved 필터 + 정렬을 한 인덱스로 커버하지 못해 이
+-- 둘을 대체하는 idx_predictions_coin_resolved_time /
+-- idx_predictions_resolved_time 복합 인덱스를 추가했었다(analysis_team
+-- 리포트 2026-11-16_1521_storage.md). 이후 prediction_accuracy()는
+-- prediction_accuracy_by_coin()으로 완전히 대체되어 호출부가 없어졌고,
+-- 아래 idx_predictions_resolved_coin_time만으로 prediction_accuracy_by_coin()
+-- 쿼리가 충분히 커버되므로, 더 이상 안 쓰이는 이 두 인덱스를 제거한다 —
+-- predictions는 코인당 1분에 1건씩 쌓이는 INSERT 핫패스라 안 쓰이는
+-- 인덱스도 매 INSERT마다 유지 비용을 유발한다 (analysis_team storage
+-- 리포트 2026-11-29_0223 발견점 #1, synthesizer Top3 #1).
 DROP INDEX IF EXISTS idx_predictions_coin;
 DROP INDEX IF EXISTS idx_predictions_unresolved;
-CREATE INDEX IF NOT EXISTS idx_predictions_coin_resolved_time ON predictions(coin, resolved, predicted_at DESC);
-CREATE INDEX IF NOT EXISTS idx_predictions_resolved_time ON predictions(resolved, predicted_at DESC);
+DROP INDEX IF EXISTS idx_predictions_coin_resolved_time;
+DROP INDEX IF EXISTS idx_predictions_resolved_time;
 -- prediction_accuracy_by_coin()이 "WHERE resolved=1"로 걸러낸 뒤
 -- "PARTITION BY coin ORDER BY predicted_at DESC"로 ROW_NUMBER()를 매기는데,
 -- 위 idx_predictions_coin_resolved_time은 coin이 선두 컬럼이라 coin 필터가
@@ -657,28 +665,9 @@ def prune_slot_values(conn, keep_days: int = 90) -> int:
     return cur.rowcount if cur.rowcount is not None and cur.rowcount > 0 else 0
 
 
-def prediction_accuracy(conn, coin: str | None = None, limit: int = 500) -> dict:
-    """확정된(resolved=1) 예측들의 적중률 요약. coin 생략하면 전체 코인 합산."""
-    if coin:
-        rows = conn.execute(
-            "SELECT correct FROM predictions WHERE resolved=1 AND coin=? ORDER BY predicted_at DESC LIMIT ?",
-            (coin, limit),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT correct FROM predictions WHERE resolved=1 ORDER BY predicted_at DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-    total = len(rows)
-    correct = sum(1 for r in rows if r["correct"])
-    return {"coin": coin, "total": total, "correct": correct,
-            "accuracy": round(correct / total, 4) if total else None}
-
-
 def prediction_accuracy_by_coin(conn, limit_per_coin: int = 500, lookback_days: int = 14,
                                  coins: list[str] | None = None) -> list[dict]:
-    """코인별 적중률 요약(각 항목은 prediction_accuracy()와 동일한 형식:
-    coin/total/correct/accuracy).
+    """코인별 적중률 요약(각 항목의 형식: coin/total/correct/accuracy).
 
     이전에는 "SELECT DISTINCT coin"으로 코인 목록을 가져온 뒤 코인마다
     prediction_accuracy()를 별도 호출(쿼리 1+N회)해서, 코인 수가 늘어나면
