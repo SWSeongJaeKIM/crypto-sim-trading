@@ -3862,5 +3862,69 @@
         "decision": "skipped",
         "reason": "리포트는 '실제 영향 거의 없음'이라고 평가했지만, crossed_up/down은 trend_follow 전략의 진입/청산 신호를 직접 계산하는 로직이라 판단 기준 2번(매매 핵심 판단)에 해당하는 변경으로 보수적으로 분류. 영향이 미미하다는 평가 자체도 코드 리뷰 기반 추정이라 자동 반영 기준을 충족한다고 보기 애매해, 다음에 사람이 직접 판단하도록 남김.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "fetch_minute_history()의 _expected_pages/_min_pages_for_partial을 days(90일) 고정값 대신 effective_cutoff까지의 실제 목표 구간(min_time 반영) 기준으로 계산",
+        "role": "execution (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "순수 코드/로직 개선(명백한 버그 수정)으로, 증분 수집 경로에서 잘못된 절대량 기준 임계값 때문에 이미 모은 증분 데이터가 캐시 폴백으로 버려지는 문제를 고친다. 매매 핵심 판단(진입/청산/베팅)에 해당하지 않고, max_pages(상한)는 그대로 유지해 최악의 경우 동작도 기존과 동일. 시뮬레이션 스크립트로 90일 전체 수집 시 기존과 동일한 648/518, 3일 증분 수집 시 21.6/17로 좁혀짐을 확인.",
+        "commit": "a004284c59c0b1d208bdbd98d1df41f370d6edbb"
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "retrain_lstm()에서 데이터 수집 자체가 실패해 history에서 빠진 코인을 missing = sorted(set(COINS) - set(history.keys()))로 WARNING 로그",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "순수 로깅 추가, 매매/학습 로직에 영향 없음. run_one_cycle()의 기존 missing_coins 패턴과 동일한 방식이라 일관성도 있음. 작은 스크립트로 집합 연산이 의도대로 동작함을 확인.",
+        "commit": "ca5a1d5e6870670ad852d7b59398227e254159e1"
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "main_loop.py 767-791행: 손절/강제청산 처리 직후 같은 사이클 내에서 해당 코인 신호(BUY/SELL) 적용을 건너뛰는 stopped_this_cycle 집합 추가 (손절 직후 즉시 재진입 차단)",
+        "role": "risk (synthesizer Top3 #1)",
+        "decision": "skipped",
+        "reason": "synthesizer가 이번 회차 1순위로 꼽았고 구현 자체는 단순하지만, 신호 적용 여부(진입 조건)를 바꾸는 '매매 핵심 판단' 변경이라 판단 기준 2번 적용 대상이다. 리포트 스스로 '실제 손실 규모가 심각한지 여부는 운영 데이터(실제 거래 로그)를 봐야 판단 가능하며, 이 리뷰는 코드 구조상의 가능성만 지적한다'고 명시했고, 휩소 구간에서 반등 초입을 놓치는 기회비용과의 트레이드오프도 실제 손절 로그 분석 없이는 저울질하기 어렵다. 과거 라운드(2026-11-29_0318)에서도 동일한 '매매 핵심 판단 변경 + 실데이터 필요'로 전략 관련 제안들을 보수적으로 스킵한 전례와 일관되게, 이번에도 사람이 직접 손절 로그(storage.stop_loss_counts_by_coin)를 먼저 들여다본 뒤 판단하도록 남긴다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "lstm_model.py vol_chg 피처에 np.clip(-5, 5) 또는 log1p 기반 변환으로 극단치 완화",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 스스로 적용 직후 1~2회는 VAL_ACC_ROLLBACK_THRESHOLD에 걸려 저장이 스킵될 수 있어 finetune=False 전체 재학습이 선행돼야 한다는 전제조건을 명시했고, synthesizer도 이 전제조건 때문에 Top3에서 제외했다. 입력 분포 자체를 바꾸는 모델 변경이라 기존 체크포인트와의 호환성/안정성 검증이 필요해 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 비춰 보수적으로 스킵. 다음 회차에 사람이 전체 재학습 타이밍을 조율한 뒤 재검토 권장.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "FEATURE_COLS에 오더북 스프레드, BTC 대비 상대수익률 등 코인 외부 피처 추가 검토",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 자체가 data_fetcher.py가 오더북/멀티코인 데이터를 현재 수집하는지부터 확인이 필요하다고 명시(이 파일만으로 확인 불가)하며, N_FEATURES 변경 시 기존 체크포인트 전체 재학습이 필요하고 과거 90일 오더북 히스토리가 없으면 소급 계산 자체가 불가능할 수 있다고도 밝혔다. 실제 수집 인프라 존재 여부 확인과 백테스트가 선행돼야 하는 큰 구조 변경이라 이번 회차에는 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "storage.py SCHEMA 초기화 블록 근처에 PRAGMA table_info로 컬럼 존재를 확인한 뒤에만 ALTER TABLE ADD COLUMN을 실행하는 _ensure_column() 헬퍼를 미리 추가",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트가 '지금 당장 코드를 바꿀 필요는 없고, 다음 컬럼 추가 PR에서 이 패턴을 쓰면 된다'고 명시적으로 지금 적용을 권하지 않음. 아직 아무도 쓰지 않는 헬퍼를 선제적으로 넣는 것보다 실제 컬럼 추가가 필요해지는 시점에 도입하는 쪽이 합리적이라는 리포트 결론에 동의.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "idx_trades_reason(reason)을 idx_trades_reason_timestamp(reason, timestamp DESC) 복합 인덱스로 교체 (stop_loss_counts_by_coin/simultaneous_stop_events 폴링 쿼리 스캔량 완화)",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트가 '지금 바로 고칠 필요는 없음, 실제로 폴링 비용이 체감되면 검토'라고 명시. 손절/강제청산 빈도 자체가 낮아 당장 체감 문제가 아니고, reason이 등치가 아닌 prefix 범위라 timestamp 조건을 인덱스 레벨에서 좁히는 효과도 제한적이라고 리포트 스스로 밝힘. 측정 후 적용 권장에 따름 — 이전 회차(2026-11-29_0318)에 동일 인덱스 관련 제안을 스킵한 것과도 일관됨.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0418",
+        "proposal": "BollingerRSIStrategy.signal_with_confidence()에 거래량/유동성 보정 계수(예: volume.rolling(20) 대비 비정상 저거래량 시 confidence 캡) 추가",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '신규 파라미터 추가와 백테스트가 필요한 변경이라 전략팀/백테스트팀과 함께 검증 후 적용 권장'이라고 명시. 매매 핵심 판단(확신도->베팅 비율 산출)을 바꾸는 제안이고, 거래량 데이터 결측/지연 시 정상 변동성 구간에서도 베팅이 과소해질 위험까지 리포트가 지적해 효과가 코드 리뷰만으로 검증 가능하지 않음 — 백테스트 선행 필요.",
+        "commit": null
     }
 ]
