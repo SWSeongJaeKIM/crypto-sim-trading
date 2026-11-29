@@ -203,24 +203,28 @@ PAGE = """
     <h3>📈 누적 포트폴리오 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(시작부터 지금까지 쭉 — 장기 성과용, 카드를 누르면 코인별 보유 현황이 펼쳐집니다)</span></h3>
     <div class="cards" id="cards-cumulative"></div>
 
-    <h3>거래 내역 <span id="trades-count" style="color:#9aa0a6;font-weight:400;font-size:12px;"></span></h3>
-    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
-      <label style="font-size:12px; color:#9aa0a6;">전략 <select id="filter-strategy" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option></select></label>
-      <label style="font-size:12px; color:#9aa0a6;">구분 <select id="filter-mode" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option><option value="reset">리셋</option><option value="cumulative">누적</option></select></label>
-      <label style="font-size:12px; color:#9aa0a6;">코인 <select id="filter-coin" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option></select></label>
-      <label style="font-size:12px; color:#9aa0a6;">매수/매도 <select id="filter-side" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;">
-        <option value="">전체</option>
-        <option value="BUY">매수</option>
-        <option value="SELL">매도</option>
-        <option value="SHORT_OPEN">숏 진입</option>
-        <option value="SHORT_CLOSE">숏 청산</option>
-        <option value="LONG_LIQUIDATED">롱 강제청산</option>
-        <option value="SHORT_LIQUIDATED">숏 강제청산</option>
-      </select></label>
-      <button onclick="resetTradeFilters()" style="background:#1a1d24; color:#9aa0a6; border:1px solid #2a2d35; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer;">필터 초기화</button>
-    </div>
+    <details id="trades-section" style="margin-bottom:20px;">
+      <summary style="cursor:pointer; list-style:none;">
+        <h3 style="display:inline-block; margin:0;">거래 내역 <span id="trades-count" style="color:#9aa0a6;font-weight:400;font-size:12px;"></span> <span style="color:#6b7280;font-size:12px;">(클릭해서 접기/펼치기)</span></h3>
+      </summary>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0;">
+        <label style="font-size:12px; color:#9aa0a6;">전략 <select id="filter-strategy" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option></select></label>
+        <label style="font-size:12px; color:#9aa0a6;">구분 <select id="filter-mode" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option><option value="reset">리셋</option><option value="cumulative">누적</option></select></label>
+        <label style="font-size:12px; color:#9aa0a6;">코인 <select id="filter-coin" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;"><option value="">전체</option></select></label>
+        <label style="font-size:12px; color:#9aa0a6;">매수/매도 <select id="filter-side" onchange="renderTrades()" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:4px 8px; font-size:12px;">
+          <option value="">전체</option>
+          <option value="BUY">매수</option>
+          <option value="SELL">매도</option>
+          <option value="SHORT_OPEN">숏 진입</option>
+          <option value="SHORT_CLOSE">숏 청산</option>
+          <option value="LONG_LIQUIDATED">롱 강제청산</option>
+          <option value="SHORT_LIQUIDATED">숏 강제청산</option>
+        </select></label>
+        <button onclick="resetTradeFilters()" style="background:#1a1d24; color:#9aa0a6; border:1px solid #2a2d35; border-radius:6px; padding:4px 10px; font-size:12px; cursor:pointer;">필터 초기화</button>
+      </div>
 
-    <table id="trades"><thead><tr><th>시각</th><th>전략</th><th>구분</th><th>코인</th><th>매수/매도</th><th>수량</th><th>가격(KRW)</th><th>확신도/베팅비율</th></tr></thead><tbody></tbody></table>
+      <table id="trades"><thead><tr><th>시각</th><th>전략</th><th>구분</th><th>코인</th><th>매수/매도</th><th>수량</th><th>가격(KRW)</th><th>확신도/베팅비율</th></tr></thead><tbody></tbody></table>
+    </details>
 
     <h3>LSTM 실전 예측 적중률 (실제 가격으로 확정된 예측 기준)</h3>
     <table id="pred-acc"><thead><tr><th>코인</th><th>확정된 예측 수</th><th>적중</th><th>적중률</th></tr></thead><tbody></tbody></table>
