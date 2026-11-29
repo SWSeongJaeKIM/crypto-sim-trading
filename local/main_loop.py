@@ -180,6 +180,13 @@ _RETRAIN_EXCEPTION_LOG_INTERVAL_SEC = 24 * 3600  # 24시간(약 10슬롯)마다 
 _warned_missing_coin_data: dict[str, float] = {}
 _MISSING_COIN_DATA_LOG_INTERVAL_SEC = 3600
 
+# 위와 같은 이유로, 코인별 부분 실패도 "지금 없다"만 경고될 뿐 "이번 결손이
+# 총 몇 초 지속됐는지"는 기록되지 않았다 (analysis_team execution 리포트
+# 2026-11-29_1221 발견점 #2, synthesizer Top3 #2). 코인별로 최초 결손 시각만
+# 기록해두고, 그 코인의 가격이 다시 들어오는 사이클에 지속시간을 한 번
+# 로그로 남긴다 — 역시 순수 진단용이며 매매 로직에는 영향 없다.
+_missing_coin_fail_started: dict[str, float] = {}
+
 # run_one_cycle() 맨 앞에서 모든 코인의 캔들 수집이 전부 실패하면(Upbit 전체
 # 장애 등) 위 missing_coins(부분 실패)와 달리 지금까지 쓰로틀 없이 매
 # 사이클(최대 1440회/일) log.warning을 그대로 반복 남겼다 (analysis_team
@@ -189,6 +196,15 @@ _MISSING_COIN_DATA_LOG_INTERVAL_SEC = 3600
 # 워치독에 매 사이클 전달하므로 run.log 쪽 정보 손실은 적다.
 _warned_all_candles_fail: float | None = None
 _ALL_CANDLES_FAIL_LOG_INTERVAL_SEC = 3600
+
+# 위 _warned_all_candles_fail은 "실패 중 반복 경고를 쓰로틀하는 것"만 다루고,
+# 복구 시점에 "이번 장애가 총 몇 초 지속됐는지"는 기록하지 않았다.
+# heartbeat.txt/progress.stage="error"가 "지금 실패 중"이라는 정보는 실시간
+# 대시보드에 보여주지만, 장애가 끝난 뒤 run.log만 다시 봐서는 지속시간을 알
+# 방법이 없었다 (analysis_team execution 리포트 2026-11-29_1221 발견점 #2,
+# synthesizer Top3 #2). 최초 실패 시각만 기록해두고 복구 시점에 차이를 한 번
+# 로그로 남긴다 — 매매 로직은 전혀 건드리지 않는 순수 진단용 변경이다.
+_all_candles_fail_started: float | None = None
 
 # run_one_cycle()이 가져온 candles[coin]이 HTTP 200 + 정상 JSON이면 무조건
 # "신선한" 데이터로 간주했다 — Upbit이 네트워크 에러 없이 지연/캐시된 응답을
@@ -633,7 +649,7 @@ def run_one_cycle(conn) -> float | None:
     2026-11-22_2118 발견점 #2, synthesizer Top3 #1). 캔들 수집 자체가 실패해
     이번 사이클을 스킵하는 경로(아래 "if not candles")에서도 그때까지 걸린
     시간은 유효한 값이라 그대로 반환한다."""
-    global _warned_all_candles_fail
+    global _warned_all_candles_fail, _all_candles_fail_started
     now = datetime.now(timezone.utc).isoformat()
     set_progress("collecting", "최신 1분봉 수집 중...")
     _fetch_started = time.monotonic()
@@ -641,12 +657,19 @@ def run_one_cycle(conn) -> float | None:
     _fetch_elapsed = time.monotonic() - _fetch_started
     if not candles:
         now_mono = time.monotonic()
+        if _all_candles_fail_started is None:
+            _all_candles_fail_started = now_mono
         if _warned_all_candles_fail is None or (now_mono - _warned_all_candles_fail) >= _ALL_CANDLES_FAIL_LOG_INTERVAL_SEC:
             log.warning(f"캔들 수집 실패 — 이번 사이클 스킵 (같은 상황은 "
                          f"{_ALL_CANDLES_FAIL_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
             _warned_all_candles_fail = now_mono
         set_progress("error", "캔들 수집 실패, 다음 사이클에 재시도")
         return _fetch_elapsed
+    if _all_candles_fail_started is not None:
+        # 전체 실패가 복구됐으니, 이번 장애가 총 몇 초 지속됐는지 한 번만 남긴다.
+        _downtime_sec = time.monotonic() - _all_candles_fail_started
+        log.info(f"캔들 수집 전체 실패 복구 — 총 다운타임 {_downtime_sec:.0f}초")
+        _all_candles_fail_started = None
     _warned_all_candles_fail = None  # 복구됐으니 다음 전체 실패 시 즉시 다시 경고
 
     set_progress("cycle_running", "5개 전략 신호 계산/매매 중...")
@@ -681,9 +704,11 @@ def run_one_cycle(conn) -> float | None:
     # 한다 (analysis_team execution 리포트 2026-11-22_0417 발견점 #2,
     # synthesizer Top3 #2).
     missing_coins = sorted(set(COINS) - set(prices_krw.keys()))
+    now_mono = time.monotonic()
     if missing_coins:
-        now_mono = time.monotonic()
         for coin in missing_coins:
+            if coin not in _missing_coin_fail_started:
+                _missing_coin_fail_started[coin] = now_mono
             last_logged = _warned_missing_coin_data.get(coin)
             if last_logged is None or (now_mono - last_logged) >= _MISSING_COIN_DATA_LOG_INTERVAL_SEC:
                 log.warning(f"[{coin}] 이번 사이클 가격 데이터 없음 — 신호 계산 및 손절/강제청산 "
@@ -692,6 +717,11 @@ def run_one_cycle(conn) -> float | None:
                 _warned_missing_coin_data[coin] = now_mono
     else:
         _warned_missing_coin_data.clear()  # 전 코인 복구됐으니 다음 결손 시 즉시 다시 경고
+    # missing_coins에서 빠졌는데 아직 결손 시작 시각이 남아있는 코인은 이번
+    # 사이클에 복구된 것 — 총 결손 지속시간을 한 번만 로그로 남기고 추적을 지운다.
+    for coin in [c for c in _missing_coin_fail_started if c not in missing_coins]:
+        _downtime_sec = now_mono - _missing_coin_fail_started.pop(coin)
+        log.info(f"[{coin}] 가격 데이터 복구 — 총 다운타임 {_downtime_sec:.0f}초")
 
     # "가격이 있음"과 "그 가격이 최신임"은 다른 얘기다 — missing_coins는 전자만
     # 본다. candle_date_time_kst는 naive KST(UTC+9) 로컬시간이라, UTC now와
