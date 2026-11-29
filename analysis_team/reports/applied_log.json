@@ -3590,5 +3590,101 @@
         "decision": "skipped",
         "reason": "storage 리포트 자신이 '차기 스키마 개편 시로 보류'를 권고했고, 기존 데이터 마이그레이션이 필요해 판단 기준 3번(스키마 마이그레이션 제외)에 해당한다. 영향범위(trades/snapshots/slot_values 등 4개 테이블)가 이미 storage.py TODO에 정확히 문서화돼 있어 추가 조치 없이 기존 결론을 유지한다.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "storage: add_trades()를 단일 INSERT 루프에서 executemany로 전환 (storage.py 355~360행)",
+        "role": "storage (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "같은 함수군인 add_slot_values()는 이미 executemany로 배치 처리하는데 add_trades()만 남아있던 일관성 공백. 바인딩 값과 SQL이 기존과 동일해 저장 결과는 완전히 같고(in-memory sqlite로 빈 리스트/다중 행 케이스 검증 완료), 매매 판단 로직에는 전혀 영향이 없어 반영 기준을 전부 만족.",
+        "commit": "616d0323d3cd2415a113754e5e559f8e18929fad"
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "execution: 캔들 중간행 이상치 검사에 0 이하(비정상) 종가 값 포함 (main_loop.py 579~594행, bad_count = (df['close']<=0).sum())",
+        "role": "execution (synthesizer Top3 #3)",
+        "decision": "applied",
+        "reason": "기존 NaN count 체크는 0/음수 값을 전혀 잡지 못해 마지막 행만 >0 확인하는 가격 추출 체크를 우회해 중간 구간 이상치가 조용히 전략에 들어갈 수 있던 공백. 기존 1시간 쓰로틀 경고 로그에 합산하는 순수 관측용 추가로 신호 계산 로직은 건드리지 않음. pandas 시뮬레이션으로 NaN/0/음수 혼합 케이스 집계 정확성 검증 완료.",
+        "commit": "4d175ae6e787de3b8c248362265362b77683f350"
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "execution: fetch_all_latest_prices() 예외 로깅을 파일 내 다른 fetch 함수와 동일하게 _log_fetch_exception()으로 통일 (data_fetcher.py 808행)",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "같은 파일의 다른 두 fetch 함수는 모두 코인별 1시간 쓰로틀 로깅 패턴을 쓰는데 이 함수만 무조건 전체 스택트레이스를 남겨 일관성이 깨져 있었음. 현재 호출부가 없어 즉각적 효과는 없지만 안전한 사전 정비이고, 매매/학습 로직과 무관. 예외 발생 시 _log_fetch_exception이 정상 호출되는지 mock으로 검증 완료.",
+        "commit": "60e4fee3022bdd5cd4667bb8f6d99f42291c4a50"
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "risk: 코인별 누적 손절/강제청산 횟수(storage.stop_loss_counts_by_coin)를 1시간 주기로 run.log에도 기록 (_warned_coin_concentration 옆, main_loop.py)",
+        "role": "risk (synthesizer 2순위)",
+        "decision": "applied",
+        "reason": "Top3에는 포함되지 않았지만 synthesizer가 '같은 저위험군으로 이어 처리할 만하다'고 명시한 항목. 이미 dashboard.py가 쓰는 조회 함수를 그대로 재사용해 새 쿼리/스키마 변경이 전혀 없고, 손절선/배분 로직은 건드리지 않는 순수 관측용 로깅이라 반영 기준을 만족. in-memory sqlite로 조회 결과 포맷팅 검증 완료.",
+        "commit": "ed5751f929a9b088f71dff017fbaf51f1aebec90"
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "risk: 7일 리셋 직전 storage.add_snapshot() 호출에 max_drawdown_pct, total_fees_krw를 추가 전달 (main_loop.py 364행, storage.add_snapshot 시그니처 확장 필요)",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "snapshots 테이블 현재 스키마(strategy, timestamp, total_value_krw, pnl_pct)에는 해당 컬럼이 없어 반영하려면 ALTER TABLE(스키마 변경)이 필요함 — 판단 기준 3번(스키마 마이그레이션 제외)에 해당. 더구나 storage.py 148~155행 주석에 '같은 종류의 이전 risk 제안(2026-11-22_1922) 때 이미 snapshots 스키마는 건드리지 않고 완전히 새 테이블(slot_values)로 우회하기로 결정했다'는 선례가 명시돼 있고, main_loop.py 364행 바로 위 주석에도 '스키마 변경은 이번 라운드 범위 밖'이라고 직접 기록돼 있어, 이번에도 같은 설계 의도를 유지하는 것이 일관성 있다고 판단. 사람이 직접 판단해 snapshots를 ALTER할지, slot_values처럼 새 테이블을 둘지 결정 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "risk: MAX_TRADE_FRACTION(90%) 근접 비율이 특정 임계값(예 0.3)을 넘는 시간대에 별도 warning 로그 추가 (_confidence_stats 근처, main_loop.py)",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "synthesizer Top3/2순위 어디에도 포함되지 않은 3순위 항목. main_loop.py 878~892행에 이미 1시간마다 total/near_cap 건수와 비율을 log.info로 요약 로깅하는 기존 코드가 있어(2026-11-28_2318 회차에서 적용됨), 추가로 임계값 기반 warning을 또 넣는 것은 중복성이 높다고 판단해 이번 회차는 보수적으로 보류. 필요성은 run.log에 쌓인 기존 요약 로그를 보고 다음 회차에 재평가.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "lstm: 메인 8epoch 학습 후 최근 N일(3~5일) 샘플만으로 낮은 lr 추가 미세조정 1~2epoch을 넣는 2단계 학습 구조 (lstm_model.py 220~239행)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "판단 기준 2번(매매 핵심 판단에 영향을 주는 제안은 운영 데이터로만 검증 가능하면 반영 금지)에 해당. 재학습 방식 변경은 예측 확률 분포 자체를 바꾸는 변경이고, 리포트 스스로도 '최근 구간이 일시적 급등락이었을 경우 그 노이즈에 과적합할 위험'을 명시하며 실제 효과는 운영 데이터(val_accuracy, 손익 기여도)로만 판단 가능하다고 인정함. 코드 리뷰만으로 안전성을 확정할 수 없어 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "lstm: FEATURE_COLS에 BTC 동행성(btc_ret) 피처 추가 — build_features/predict_proba 시그니처 확장 및 main_loop.py 호출부 변경 필요 (lstm_model.py 84행 등)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 예측 피처 구성 변경은 매매 신호의 핵심 판단 재료를 바꾸는 것이고, 리포트 자신이 '코인-BTC 상관관계가 디커플링 시기에는 노이즈로 작용할 수 있다'고 밝혀 효과가 코드 리뷰만으로 검증 불가능함을 인정. 또한 main_loop.py 등 호출부 변경 범위가 커서(판단 기준 3번 관련) 이번 라운드 범위를 벗어난다고 판단. 사람이 백테스트 후 직접 판단 필요.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "lstm: NEUTRAL_BAND(현재 고정값 0.0005)를 코인별 변동성에 비례하는 동적 값으로 전환 (lstm_model.py 50행, build_dataset 111~135행)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 라벨링 임계값 변경은 모델 학습 데이터 자체를 바꿔 결과적으로 매매 신호에 영향을 주며, 리포트 스스로 '변동성 급변 구간에서 학습 샘플 수가 들쭉날쭉해질 수 있다'는 트레이드오프를 밝혀 실제 효과 검증에 운영 데이터가 필요함을 인정. 추가 하이퍼파라미터(배수 k)가 필요해 반영 범위도 모호함.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "strategy: 4개 조건식 파라미터(단기/장기 이평, RSI, BB, MACD, 추세추종 윈도우)를 1분봉용 단축값으로 재튜닝해 learner.py 백테스트로 비교 (strategies.py 125~137, 214~220, 291~295, 364~367행)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 전략 파라미터(진입/청산 타이밍을 좌우하는 윈도우 길이)는 '돈이 어떻게 움직이는지'의 핵심이고, 리포트 자신이 '반드시 백테스트로 순손익 기준 검증 필요'라고 명시하며 운영 데이터 없이는 결론을 내리지 않는다고 밝힘. 코드 리뷰만으로 효과 검증 불가능해 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "strategy: 4개 조건식 signal()/signal_series()에 거래량(volume) 기반 최소 거래량 필터 추가 — 저유동성 구간 BUY/SELL을 HOLD로 억제 (strategies.py 142, 225, 300, 372행 등)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 진입/청산 조건 자체를 바꾸는 변경(매매 핵심 판단)이며, 리포트가 '임계값을 보수적으로 잡으면 매매 기회 자체가 줄어드는 트레이드오프'를 명시해 실거래 영향은 운영 데이터로만 확정 가능함을 인정. 코드 구조만으로는 안전성을 검증할 수 없어 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0117",
+        "proposal": "strategy: bollinger_rsi에 장기 이평 기울기 기반 추세 필터를 추가해 하락 추세 중 하단 밴드 BUY 신호 억제 (strategies.py 225~242행)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "판단 기준 2번에 해당 — 평균회귀 전략의 핵심 진입 조건을 바꾸는 변경이며, 리포트 스스로 '전략 성격이 모호해질 수 있다'는 부작용을 밝히고 실제 수익성 개선 여부는 운영 데이터로만 판단 가능하다고 결론 내림(리포트 원문: '이 리포트에서는 결론 내리지 않음'). 코드 리뷰만으로 반영 여부를 확정할 수 없어 보류.",
+        "commit": null
     }
 ]
