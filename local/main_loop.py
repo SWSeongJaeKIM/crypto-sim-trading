@@ -1070,11 +1070,26 @@ def retrain_lstm() -> bool:
     # (1분 후)에 바로 재시도할 수 있게 한다.
     any_trained = any(r.get("trained") for r in results)
     if any_trained:
-        with storage.connect() as conn:
-            storage.set_meta(conn, "last_lstm_train", {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "results": results,
-            })
+        # 위 add_model_training() 저장과 마찬가지로, 이 set_meta 호출도 일시적 DB
+        # 오류(예: database is locked)에 노출되면 예외가 retrain_lstm() 밖으로
+        # 전파된다. 그러면 호출부(main()의 except Exception, 아래쪽)가 "코인 학습이
+        # 전부 끝났는데도" 이번 슬롯 전체를 실패로 오인해 _RETRAIN_FAILURE_BACKOFF만큼
+        # 재시도를 미루고, last_retrain_at도 갱신되지 않아 다음 시도 때 90일치
+        # 재수집+전체 재학습이 불필요하게 한 번 더 반복된다. 모델 가중치는 이미
+        # 저장된 상태이므로 메타 저장 실패는 조용히 로그만 남기고 any_trained=True를
+        # 그대로 반환한다 (analysis_team execution 리포트 2026-11-29_0318 발견점 #1,
+        # synthesizer Top3 #1).
+        try:
+            with storage.connect() as conn:
+                storage.set_meta(conn, "last_lstm_train", {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "results": results,
+                })
+        except Exception as e:
+            log.exception(
+                "학습은 전부 성공했으나 last_lstm_train 메타 저장 실패 "
+                f"(모델 가중치는 이미 저장됨, 다음 사이클에 메타 저장만 재시도될 수 있음): {e}"
+            )
     else:
         log.warning("이번 재학습 슬롯에서 코인이 전부 학습 실패 — last_lstm_train 메타를 갱신하지 않고 다음 사이클에 재시도합니다.")
     log.info(f"LSTM 재학습: 학습(fitting) 단계 {time.monotonic() - _train_started:.1f}초")
