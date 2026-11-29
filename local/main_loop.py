@@ -25,8 +25,10 @@ from __future__ import annotations
 import json
 import logging
 import logging.handlers
+import os
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -336,9 +338,24 @@ def _touch_heartbeat() -> None:
     파싱하는 대신, 파일 하나의 수정시각(mtime)만 보면 되게 가장 가벼운
     방식으로 분리했다. set_progress()가 상태 전환마다, 그리고 데이터 수집처럼
     오래 걸리는 단계 중간(fetch_all_minute_history의 on_progress 콜백)에도
-    호출돼서, "원래 오래 걸리는 중"과 "진짜로 멈춤"을 구분할 수 있게 한다."""
+    호출돼서, "원래 오래 걸리는 중"과 "진짜로 멈춤"을 구분할 수 있게 한다.
+
+    임시파일에 쓰고 rename으로 교체한다(직접 write_text가 아님) — watchdog이
+    이 파일의 mtime/내용을 읽는 바로 그 순간에 프로세스가 죽으면(쓰기 도중
+    크래시) 직접 쓰기는 파일이 반쯤 쓰인 채로 남을 수 있었다. heartbeat.txt는
+    watchdog 판단의 유일한 근거라 손상되면 오탐(거짓 "멈춤" 판정)으로 이어질
+    수 있는데, 같은 파일시스템 안에서의 rename은 원자적이라 이 경로로는 절대
+    반쯤 쓰인 내용이 보이지 않는다 (analysis_team execution 리포트
+    2026-11-29_0622 발견점 #3). 이 함수는 fetch_all_minute_history()의
+    on_progress 콜백을 통해 코인별 수집 스레드에서도 동시에 호출될 수 있어
+    (628행 근처 docstring 참고), 임시파일 이름에 PID+스레드ID를 넣어 두 스레드가
+    같은 임시파일을 동시에 쓰다 서로의 내용을 덮어써 깨뜨리는 것을 막는다."""
     try:
-        HEARTBEAT_PATH.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+        tmp_path = HEARTBEAT_PATH.with_name(
+            f"{HEARTBEAT_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        tmp_path.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
+        tmp_path.replace(HEARTBEAT_PATH)
     except OSError:
         pass  # 하트비트 파일 쓰기 실패는 워치독만 못 믿게 할 뿐, 매매 자체는 막지 않는다
 
