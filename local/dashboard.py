@@ -250,6 +250,9 @@ PAGE = """
     <h3>📈 누적 포트폴리오 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(시작부터 지금까지 쭉 — 장기 성과용, 카드를 누르면 코인별 보유 현황이 펼쳐집니다)</span></h3>
     <div class="cards" id="cards-cumulative"></div>
 
+    <h3>💸 전략별 수수료 영향 (누적 포트폴리오 기준) <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(수수료가 없었다면 수익률이 얼마였을지 역산 — "수익이 수수료에 먹혔는지" 확인용. 수수료 영향이 클수록 표 위로 정렬)</span></h3>
+    <table id="fee-impact"><thead><tr><th>전략</th><th>실제 수익률(수수료 반영)</th><th>수수료 없었다면</th><th>수수료가 깎은 폭</th><th>누적 수수료</th><th>거래 건수</th></tr></thead><tbody></tbody></table>
+
     <details id="trades-section" style="margin-bottom:20px;">
       <summary style="cursor:pointer; list-style:none;">
         <h3 style="display:inline-block; margin:0;">거래 내역 <span id="trades-count" style="color:#9aa0a6;font-weight:400;font-size:12px;"></span> <span style="color:#6b7280;font-size:12px;">(클릭해서 접기/펼치기)</span></h3>
@@ -392,6 +395,34 @@ function renderLstmStatusLine(statusList) {
   el.innerText = '🧠 현재 모델: ' + parts.join(' | ');
 }
 
+// 전략별 "수수료가 없었다면 수익률이 얼마였을지" 비교 테이블.
+// 리셋 포트폴리오는 7일마다 초기화돼 기간이 짧아 수수료 누적 비교에
+// 적합하지 않으므로, 장기간 복리로 쌓이는 누적(cumulative) 포트폴리오만 쓴다.
+function renderFeeImpact() {
+  if (!lastFullData) return;
+  const tbody = document.querySelector('#fee-impact tbody');
+  const rows = (lastFullData.portfolios || [])
+    .filter(p => p.mode === 'cumulative')
+    .map(p => {
+      const feePct = p.initial_capital_krw ? (p.total_fees_krw || 0) / p.initial_capital_krw * 100 : 0;
+      return { ...p, feePct, pnlWithoutFeePct: p.pnl_pct + feePct };
+    })
+    .sort((a, b) => b.feePct - a.feePct);  // 수수료 영향이 큰 전략이 위로
+
+  tbody.innerHTML = rows.map(p => {
+    const cls = p.pnl_pct >= 0 ? 'pnl-pos' : 'pnl-neg';
+    const clsNoFee = p.pnlWithoutFeePct >= 0 ? 'pnl-pos' : 'pnl-neg';
+    return `<tr>
+      <td>${p.strategy}</td>
+      <td class="${cls}">${p.pnl_pct >= 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%</td>
+      <td class="${clsNoFee}">${p.pnlWithoutFeePct >= 0 ? '+' : ''}${p.pnlWithoutFeePct.toFixed(2)}%</td>
+      <td style="color:#f59e0b;">-${p.feePct.toFixed(2)}%p</td>
+      <td>${Math.round(p.total_fees_krw || 0).toLocaleString()}원</td>
+      <td>${p.trade_count}건</td>
+    </tr>`;
+  }).join('');
+}
+
 const expandedCards = new Set();  // 펼쳐진 카드 키("<mode>__<strategy>") 집합. 15초마다 새로고침해도 펼친 상태가 유지되게 한다.
 
 function toggleCardDetail(cardKey) {
@@ -474,6 +505,21 @@ function renderCards(containerId, mode) {
     }
     const cardKey = `${mode}__${p.strategy}`;
     const isOpen = expandedCards.has(cardKey);
+
+    // pnl_pct는 이미 수수료가 빠진 뒤의 실제 수익률(total_value_krw가 현금에서
+    // 수수료를 뗀 값으로 계산되므로). "수수료가 없었다면 수익률이 얼마였을지"를
+    // 같이 보여줘야 "수익이 수수료에 얼마나 잠식됐는지"가 한눈에 보인다 —
+    // 특히 lstm_predictor처럼 레버리지(3배) + 거래 횟수가 많은 전략은 수수료가
+    // notional(=증거금×레버리지) 기준이라 증거금 대비로는 몇 배 더 크게 체감된다.
+    const feePct = p.initial_capital_krw ? (p.total_fees_krw || 0) / p.initial_capital_krw * 100 : 0;
+    const pnlWithoutFeePct = p.pnl_pct + feePct;
+    let feeImpactNote = '';
+    if (feePct >= 0.01) {  // 수수료가 사실상 0에 가까우면(반올림 오차 수준) 굳이 안 보여줌
+      feeImpactNote = `<div style="color:#f59e0b;font-size:11px;margin-top:2px;">` +
+        `수수료 없었다면 ${pnlWithoutFeePct >= 0 ? '+' : ''}${pnlWithoutFeePct.toFixed(2)}% ` +
+        `(수수료가 수익률 ${feePct.toFixed(2)}%p 깎음)</div>`;
+    }
+
     container.innerHTML += `
       <div class="card" onclick="toggleCardDetail('${cardKey}')" style="cursor:pointer;${isOpen ? ' grid-column: 1 / -1;' : ''}">
         <h3>${p.strategy} <span style="float:right; color:#5b6472; font-size:11px;">${isOpen ? '▲ 접기' : '▼ 코인별 현황'}</span></h3>
@@ -482,6 +528,7 @@ function renderCards(containerId, mode) {
         <div style="color:#9aa0a6;font-size:12px;margin-top:4px;">평가액 ${Math.round(p.total_value_krw).toLocaleString()}원 (원금 ${Math.round(p.initial_capital_krw).toLocaleString()}원) · 거래 ${p.trade_count}건</div>
         <div style="color:#9aa0a6;font-size:11px;margin-top:2px;">최대낙폭(MDD) -${(p.max_drawdown_pct || 0).toFixed(2)}% · Calmar ${(p.calmar_ratio || 0).toFixed(2)}</div>
         <div style="color:#9aa0a6;font-size:11px;margin-top:2px;">누적 수수료 ${Math.round(p.total_fees_krw || 0).toLocaleString()}원</div>
+        ${feeImpactNote}
         ${resetNote}
         <div style="display:${isOpen ? 'block' : 'none'};">${renderPositionDetail(p.slots || [])}</div>
       </div>`;
@@ -782,6 +829,7 @@ async function load() {
   lastFullData = d;
   renderCards('cards-reset', 'reset');
   renderCards('cards-cumulative', 'cumulative');
+  renderFeeImpact();
 
   lastTradesData = d.trades;
   renderTrades();
