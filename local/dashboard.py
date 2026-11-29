@@ -18,15 +18,19 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, jsonify, render_template_string, request
 
+import live_trading_config as ltc
 import lstm_model
 import portfolio
 import storage
+import upbit_client
 import verify_ledger
 
 app = Flask(__name__)
@@ -236,6 +240,7 @@ PAGE = """
     <button class="tab-btn active" id="tab-btn-trading" onclick="showTab('trading')">모의투자</button>
     <button class="tab-btn" id="tab-btn-analysis" onclick="showTab('analysis')">🤖 AI 분석팀</button>
     <button class="tab-btn" id="tab-btn-verify" onclick="showTab('verify')">🔍 원장 검증</button>
+    <button class="tab-btn" id="tab-btn-live" onclick="showTab('live')">💰 실거래</button>
   </div>
 
   <div class="tab-page active" id="tab-trading">
@@ -313,16 +318,65 @@ PAGE = """
     <div id="verify-results"></div>
   </div>
 
+  <div class="tab-page" id="tab-live">
+    <div style="background:#3a2f1f; color:#fbbf24; border:1px solid #7f5a1d; border-radius:8px; padding:10px 14px; font-size:13px; margin-bottom:16px;">
+      ⚠ 이 탭은 실제 업비트 계좌로 실제 돈을 거래합니다. 모의투자와 완전히 분리된 별도 기능입니다.
+      API 키는 <b>출금 권한 없이</b> 발급하세요 (자산조회+주문하기만). 이미 보유 중인 코인은 자동으로
+      거래 허용 목록에서 제외됩니다.
+    </div>
+
+    <h3>⚙ 설정</h3>
+    <div class="card" style="margin-bottom:16px;">
+      <div style="display:grid; grid-template-columns: 160px 1fr; gap:10px 12px; align-items:center; font-size:13px;">
+        <label>업비트 Access Key</label>
+        <input type="text" id="live-access-key" placeholder="저장된 키가 있으면 비워두면 유지됩니다" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>업비트 Secret Key</label>
+        <input type="password" id="live-secret-key" placeholder="저장된 키가 있으면 비워두면 유지됩니다" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>가용 금액 한도 (원)</label>
+        <input type="number" id="live-max-capital" placeholder="예: 100000" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>일일 손실 한도 (원)</label>
+        <input type="number" id="live-daily-loss-limit" placeholder="예: 10000 (0이면 비활성화)" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>거래 허용 코인</label>
+        <div id="live-coin-checkboxes" style="display:flex; flex-wrap:wrap; gap:12px;"></div>
+      </div>
+      <div style="margin-top:14px; display:flex; gap:8px; align-items:center;">
+        <button onclick="saveLiveConfig()" style="background:#2563eb; color:#fff; border:none; border-radius:6px; padding:8px 16px; font-size:13px; cursor:pointer;">설정 저장</button>
+        <span id="live-config-msg" style="font-size:12px; color:#9aa0a6;"></span>
+      </div>
+    </div>
+
+    <h3>💳 업비트 실제 잔고</h3>
+    <div class="card" id="live-balance-card" style="margin-bottom:16px;">불러오는 중...</div>
+
+    <h3>▶ 실행 제어</h3>
+    <div class="card" style="margin-bottom:16px;">
+      <div id="live-run-status" style="font-size:14px; margin-bottom:10px;">상태 확인 중...</div>
+      <button id="live-start-btn" onclick="startLiveTrading()" style="background:#16a34a; color:#fff; border:none; border-radius:6px; padding:10px 20px; font-size:14px; cursor:pointer; margin-right:8px;">▶ Start (실거래 시작)</button>
+      <button id="live-stop-btn" onclick="stopLiveTrading()" style="background:#dc2626; color:#fff; border:none; border-radius:6px; padding:10px 20px; font-size:14px; cursor:pointer;">■ Stop (신규 주문 중단)</button>
+      <div id="live-action-msg" style="font-size:12px; color:#9aa0a6; margin-top:8px;"></div>
+    </div>
+
+    <h3>📋 최근 로그</h3>
+    <pre id="live-log" style="background:#1a1d24; border:1px solid #2a2d35; border-radius:8px; padding:12px; font-size:11px; color:#9aa0a6; max-height:300px; overflow-y:auto; white-space:pre-wrap;">불러오는 중...</pre>
+  </div>
+
 <script>
 function showTab(name) {
   document.getElementById('tab-trading').classList.toggle('active', name === 'trading');
   document.getElementById('tab-analysis').classList.toggle('active', name === 'analysis');
   document.getElementById('tab-verify').classList.toggle('active', name === 'verify');
+  document.getElementById('tab-live').classList.toggle('active', name === 'live');
   document.getElementById('tab-btn-trading').classList.toggle('active', name === 'trading');
   document.getElementById('tab-btn-analysis').classList.toggle('active', name === 'analysis');
   document.getElementById('tab-btn-verify').classList.toggle('active', name === 'verify');
+  document.getElementById('tab-btn-live').classList.toggle('active', name === 'live');
   if (name === 'analysis') loadAnalysis();
   if (name === 'verify') loadVerify();
+  if (name === 'live') loadLiveStatus();
 }
 
 let lastTradesData = null;  // 마지막으로 받은 d.trades — 필터 select를 바꿀 때 재요청 없이 다시 그리는 데 사용
@@ -814,6 +868,126 @@ async function loadVerify() {
   }
 }
 
+// 전체 코인 목록. 체크박스 렌더링과 "이미 보유 중" 비활성화 처리에 공용으로 사용.
+const ALL_COINS = ['BTC', 'ETH', 'XRP', 'SOL', 'DOGE', 'ADA'];
+let lastLiveConfig = null;  // 마지막으로 받은 실거래 설정(공개용, secret_key 없음)
+
+async function loadLiveStatus() {
+  const runStatusEl = document.getElementById('live-run-status');
+  const balanceEl = document.getElementById('live-balance-card');
+  const logEl = document.getElementById('live-log');
+  try {
+    const res = await fetch('/api/live/status');
+    const d = await res.json();
+    lastLiveConfig = d.config;
+
+    // 실행 상태 표시
+    if (d.config.running) {
+      runStatusEl.innerHTML = `<span style="color:#4ade80;">● 실행 중</span> — 시작: ${d.config.started_at ? new Date(d.config.started_at).toLocaleString() : '-'}`;
+    } else {
+      const reason = d.config.stop_reason ? ` (사유: ${d.config.stop_reason})` : '';
+      runStatusEl.innerHTML = `<span style="color:#9aa0a6;">○ 정지됨</span>${reason}`;
+    }
+    document.getElementById('live-start-btn').disabled = d.config.running;
+    document.getElementById('live-stop-btn').disabled = !d.config.running;
+
+    // 보유 중인 코인 집합을 미리 구해서 체크박스 렌더링 시 비활성화 처리
+    const heldCoins = new Set((d.balance && d.balance.held_coins) || []);
+    renderLiveCoinCheckboxes(d.config.allowed_coins || [], heldCoins);
+
+    // 입력칸 기본값 채우기 (키는 보안상 비워둠 — "비워두면 기존 값 유지" 안내만 표시)
+    document.getElementById('live-max-capital').value = d.config.max_capital_krw || '';
+    document.getElementById('live-daily-loss-limit').value = d.config.daily_loss_limit_krw || '';
+
+    // 잔고 표시
+    if (d.balance) {
+      const coinRows = Object.entries(d.balance.coins)
+        .filter(([, v]) => v.balance > 0)
+        .map(([c, v]) => `<div>${c}: ${v.balance} (평단 ${Math.round(v.avg_buy_price).toLocaleString()}원)</div>`)
+        .join('') || '<div style="color:#5b6472;">보유 코인 없음</div>';
+      balanceEl.innerHTML = `<div style="font-size:15px; margin-bottom:8px;">KRW 현금: ${Math.round(d.balance.krw).toLocaleString()}원</div>${coinRows}`;
+    } else if (d.balance_error) {
+      balanceEl.innerHTML = `<span style="color:#f87171;">잔고 조회 실패: ${d.balance_error}</span>`;
+    } else {
+      balanceEl.innerHTML = `<span style="color:#9aa0a6;">API 키를 설정하면 실제 잔고가 여기 표시됩니다.</span>`;
+    }
+
+    logEl.textContent = (d.recent_log && d.recent_log.length) ? d.recent_log.join('\n') : '(아직 로그 없음)';
+  } catch (e) {
+    runStatusEl.innerText = '상태 조회 실패';
+  }
+}
+
+function renderLiveCoinCheckboxes(allowedCoins, heldCoins) {
+  const container = document.getElementById('live-coin-checkboxes');
+  const allowedSet = new Set(allowedCoins);
+  container.innerHTML = ALL_COINS.map(coin => {
+    const isHeld = heldCoins.has(coin);
+    const checked = allowedSet.has(coin) ? 'checked' : '';
+    const disabled = isHeld ? 'disabled' : '';
+    const label = isHeld ? `${coin} <span style="color:#f59e0b;font-size:11px;">(보유 중이라 제외)</span>` : coin;
+    return `<label style="display:flex; align-items:center; gap:4px;">
+      <input type="checkbox" class="live-coin-cb" value="${coin}" ${checked} ${disabled}>${label}
+    </label>`;
+  }).join('');
+}
+
+async function saveLiveConfig() {
+  const msgEl = document.getElementById('live-config-msg');
+  const selectedCoins = Array.from(document.querySelectorAll('.live-coin-cb:checked')).map(el => el.value);
+  const body = {
+    access_key: document.getElementById('live-access-key').value.trim(),
+    secret_key: document.getElementById('live-secret-key').value.trim(),
+    max_capital_krw: parseFloat(document.getElementById('live-max-capital').value) || 0,
+    daily_loss_limit_krw: parseFloat(document.getElementById('live-daily-loss-limit').value) || 0,
+    allowed_coins: selectedCoins,
+  };
+  msgEl.innerText = '저장 중...';
+  try {
+    const res = await fetch('/api/live/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      msgEl.innerText = `저장 실패: ${d.error || '알 수 없는 오류'}`;
+      return;
+    }
+    msgEl.innerText = '저장됨';
+    document.getElementById('live-access-key').value = '';
+    document.getElementById('live-secret-key').value = '';
+    await loadLiveStatus();
+  } catch (e) {
+    msgEl.innerText = '저장 중 네트워크 오류';
+  }
+}
+
+async function startLiveTrading() {
+  const msgEl = document.getElementById('live-action-msg');
+  if (!confirm('실제 업비트 계좌로 자동매매를 시작합니다. 설정한 가용 금액 한도 내에서 실제 돈이 거래됩니다. 계속할까요?')) return;
+  msgEl.innerText = '시작 중...';
+  try {
+    const res = await fetch('/api/live/start', { method: 'POST' });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? '시작됨' : `시작 실패: ${d.error || ''}`;
+    await loadLiveStatus();
+  } catch (e) {
+    msgEl.innerText = '시작 중 네트워크 오류';
+  }
+}
+
+async function stopLiveTrading() {
+  const msgEl = document.getElementById('live-action-msg');
+  msgEl.innerText = '정지 중...';
+  try {
+    const res = await fetch('/api/live/stop', { method: 'POST' });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? (d.note || '정지됨') : `정지 실패: ${d.error || ''}`;
+    await loadLiveStatus();
+  } catch (e) {
+    msgEl.innerText = '정지 중 네트워크 오류';
+  }
+}
+
 async function load() {
   const res = await fetch('/api/data');
   const d = await res.json();
@@ -1131,6 +1305,145 @@ def api_data():
                      "db_size_mb": db_size_mb,
                      "last_db_error": last_db_error,
                      "lstm_status": lstm_status})
+
+
+# ===== 실거래(업비트 연동) =====
+# 이 섹션 전체는 "실제 돈"이 걸린 코드다. 수정 시 특히 주의:
+# - 출금(withdraws) 관련 API는 여기서도, upbit_client.py에서도 절대 호출하지 않는다.
+# - API 키는 /api/live/status 등 어떤 응답에도 평문으로 내려주지 않는다
+#   (LiveTradingConfig.to_public_dict()가 secret_key를 제거하고 access_key를 마스킹).
+
+_LIVE_TRADING_PROCESS: subprocess.Popen | None = None  # 이 dashboard.py 프로세스가 띄운 자식 프로세스 핸들
+
+
+@app.route("/api/live/status")
+def api_live_status():
+    """실거래 설정 + 업비트 실제 잔고(연결 가능할 때만)를 함께 반환.
+    API 키가 없거나 연결 실패해도 설정 자체는 보여줘야 하므로 분리해서 처리."""
+    config = ltc.load_config()
+    result = {"config": config.to_public_dict(), "balance": None, "balance_error": None}
+
+    if config.has_credentials:
+        try:
+            client = upbit_client.UpbitClient(upbit_client.UpbitCredentials(config.access_key, config.secret_key))
+            krw = client.get_krw_balance()
+            coins = client.get_coin_balances()
+            held_coins = sorted([c for c, v in coins.items() if v["balance"] > 0])
+            result["balance"] = {"krw": krw, "coins": coins, "held_coins": held_coins}
+        except upbit_client.UpbitAPIError as e:
+            result["balance_error"] = f"{e.name}: {e.message}"
+        except Exception as e:
+            result["balance_error"] = f"연결 실패: {e}"
+
+    # 실거래 로그 마지막 몇 줄 (사용자가 Start 후 실제로 뭘 하고 있는지 바로 확인할 수 있게)
+    log_path = Path(__file__).parent / "live_trading.log"
+    result["recent_log"] = []
+    if log_path.exists():
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            result["recent_log"] = lines[-30:]
+        except OSError:
+            pass
+
+    return jsonify(result)
+
+
+@app.route("/api/live/config", methods=["POST"])
+def api_live_config_save():
+    """설정 저장(API 키/가용금액/허용코인/일일손실한도). 실행 중(running=True)일 때는
+    Stop부터 하라고 거부 — 돌고 있는 중에 한도나 허용코인을 바꾸면 사이클 중간에
+    assumption이 바뀌어 예상 못한 동작이 나올 수 있어, 안전하게 멈춘 상태에서만 바꾸게 한다."""
+    config = ltc.load_config()
+    if config.running:
+        return jsonify({"error": "실행 중에는 설정을 바꿀 수 없습니다. 먼저 정지(Stop)하세요."}), 400
+
+    body = request.get_json(force=True, silent=True) or {}
+
+    access_key = body.get("access_key", "").strip()
+    secret_key = body.get("secret_key", "").strip()
+    # 키는 "이미 저장된 값 유지"를 기본으로 — 매번 대시보드가 다시 입력받지 않아도 되게.
+    # 다만 사용자가 명시적으로 지웠으면(빈 문자열) 지우는 걸 허용한다는 신호가 필요한데,
+    # 여기서는 단순화를 위해 "입력값이 있으면 덮어쓰고, 없으면 기존 값 유지"로 처리.
+    if access_key:
+        config.access_key = access_key
+    if secret_key:
+        config.secret_key = secret_key
+
+    try:
+        config.max_capital_krw = max(0.0, float(body.get("max_capital_krw", config.max_capital_krw)))
+        config.daily_loss_limit_krw = max(0.0, float(body.get("daily_loss_limit_krw", config.daily_loss_limit_krw)))
+    except (TypeError, ValueError):
+        return jsonify({"error": "금액은 숫자여야 합니다."}), 400
+
+    requested_coins = body.get("allowed_coins")
+    if requested_coins is not None:
+        if not isinstance(requested_coins, list) or not all(isinstance(c, str) for c in requested_coins):
+            return jsonify({"error": "allowed_coins는 문자열 리스트여야 합니다."}), 400
+        # "미리 들어가 있는 코인은 건들면 안 됨" — 저장 시점에 실제 업비트 잔고를
+        # 조회해서 보유 중인 코인은 강제로 제외한다. 키가 없거나 조회 실패하면
+        # 안전한 쪽(아무것도 거르지 않고 그대로 저장)보다는, 보수적으로 전체를
+        # 거부하는 게 맞지만 — 설정 단계일 뿐이라 여기선 조회 가능할 때만 거른다.
+        held_coins: set[str] = set()
+        if config.has_credentials:
+            try:
+                client = upbit_client.UpbitClient(upbit_client.UpbitCredentials(config.access_key, config.secret_key))
+                coins = client.get_coin_balances()
+                held_coins = {c for c, v in coins.items() if v["balance"] > 0}
+            except Exception:
+                pass  # 조회 실패 시 아래에서 그대로 요청값 사용 (최종 방어는 live_trading.py의 이중 체크)
+        config.allowed_coins = ltc.compute_allowed_coins(requested_coins, held_coins)
+
+    ltc.save_config(config)
+    return jsonify({"ok": True, "config": config.to_public_dict()})
+
+
+@app.route("/api/live/start", methods=["POST"])
+def api_live_start():
+    """Start 버튼. live_trading.py를 서브프로세스로 띄우고 running=True로 기록."""
+    global _LIVE_TRADING_PROCESS
+    config = ltc.load_config()
+
+    if not config.has_credentials:
+        return jsonify({"error": "업비트 API 키를 먼저 설정하세요."}), 400
+    if config.max_capital_krw < 5_000:
+        return jsonify({"error": "가용 금액 한도가 너무 작습니다 (최소 5,000원, 업비트 최소 주문금액 기준)."}), 400
+    if not config.allowed_coins:
+        return jsonify({"error": "거래 허용 코인을 최소 1개 이상 선택하세요."}), 400
+    if config.running:
+        return jsonify({"error": "이미 실행 중입니다."}), 400
+
+    # 서브프로세스를 띄우기 전에 API 키가 실제로 유효한지 먼저 확인한다.
+    # 이 확인 없이 바로 띄우면, 키가 틀렸을 때 대시보드는 "시작됨"을 보여주는데
+    # 실제로는 live_trading.py가 즉시 조용히 죽어있는 상황이 생길 수 있다.
+    try:
+        probe_client = upbit_client.UpbitClient(upbit_client.UpbitCredentials(config.access_key, config.secret_key))
+        probe_client.get_krw_balance()
+    except upbit_client.UpbitAPIError as e:
+        return jsonify({"error": f"업비트 연결 실패 — API 키/권한을 확인하세요: {e.name} {e.message}"}), 400
+    except Exception as e:
+        return jsonify({"error": f"업비트 연결 실패: {e}"}), 400
+
+    # 시작 시점 평가금액 기준점을 세우기 위해 현재 잔고를 한 번 읽는다
+    # (아직 이 루프로 산 코인이 없으니 0원이 정상 — day_start_equity_krw도 0으로 시작)
+    ltc.start_trading(config, current_equity_krw=0.0)
+
+    live_trading_path = Path(__file__).parent / "live_trading.py"
+    _LIVE_TRADING_PROCESS = subprocess.Popen(
+        [sys.executable, str(live_trading_path)],
+        cwd=str(Path(__file__).parent),
+    )
+    return jsonify({"ok": True, "pid": _LIVE_TRADING_PROCESS.pid})
+
+
+@app.route("/api/live/stop", methods=["POST"])
+def api_live_stop():
+    """Stop 버튼. running=False로 기록만 한다 — live_trading.py가 다음 사이클
+    시작 시 설정을 다시 읽어 스스로 멈춘다(최대 1분 내). 프로세스를 강제로
+    kill하지 않는 이유: 주문 전송 도중 강제 종료되면 주문 상태가 불확실해질 수
+    있어, 루프가 사이클 경계에서 스스로 깔끔하게 멈추는 쪽이 안전하다."""
+    config = ltc.load_config()
+    ltc.stop_trading(config, reason="사용자 수동 정지")
+    return jsonify({"ok": True, "note": "신규 주문이 중단됩니다 (최대 1분 내 반영, 기존 보유 포지션은 유지됩니다)."})
 
 
 if __name__ == "__main__":

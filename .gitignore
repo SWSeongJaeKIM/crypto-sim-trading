@@ -6,6 +6,10 @@ local/trading.db-wal
 local/trading.db-shm
 local/models/
 local/data_cache/
+local/last_db_error.json
+local/live_trading.log
+local/live_trading_state.json
 
 __pycache__/
 *.pyc
+local/live_trading_config.json
