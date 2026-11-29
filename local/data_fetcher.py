@@ -805,7 +805,13 @@ def fetch_all_latest_prices() -> dict[str, float]:
             # 예상과 달라 발생하는 KeyError/IndexError류까지 모두 잡아서
             # 코인 1개의 오류가 fetch_all_latest_prices() 전체를 중단시키지
             # 않도록 한다. (analysis_team 리포트 2026-11-16_1521_execution.md)
-            log.exception(f"[WARN] {coin} 현재가 수집 실패: {e}")
+            # 이 파일의 다른 두 fetch 함수는 모두 _log_fetch_exception()(코인별
+            # 1시간 쓰로틀)을 쓰는데 이 함수만 실패마다 무조건 전체
+            # 스택트레이스를 남겨 파일 내 로깅 패턴이 어긋나 있었다 — 지금은
+            # 이 함수의 호출부가 없어 실질 영향은 없지만, 통일해 향후 호출부가
+            # 생겨도 같은 트레이드오프가 적용되게 한다 (analysis_team execution
+            # 리포트 2026-11-29_0117 발견점 #2, 구체적 제안).
+            _log_fetch_exception(f"[WARN] {coin} 현재가 수집 실패", coin, e)
     return prices
 
 
