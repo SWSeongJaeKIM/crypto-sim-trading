@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import ssl
 import threading
 import time
 import urllib.request
@@ -172,7 +173,7 @@ def _http_get_json(url: str, timeout: int = 10, retries: int = 3) -> dict | list
                 return json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
                 json.JSONDecodeError, UnicodeDecodeError,
-                ConnectionError, http.client.HTTPException) as e:
+                ConnectionError, http.client.HTTPException, ssl.SSLError) as e:
             # JSONDecodeError/UnicodeDecodeError: Upbit이 손상되거나 빈 응답,
             # 혹은 HTML 에러 페이지를 반환하는 경우가 드물게 있는데, 예전에는
             # 이 두 예외가 여기서 안 잡혀서 재시도 없이 바로 호출부까지
@@ -186,6 +187,12 @@ def _http_get_json(url: str, timeout: int = 10, retries: int = 3) -> dict | list
             # except 블록)도 건너뛴 채 fetch_all_minute_history의 broad
             # except Exception까지 그대로 전파되고 있었다 (analysis_team
             # execution 리포트 2026-11-22_0517 발견점 #1, synthesizer Top3 #1).
+            # ssl.SSLError(OSError의 서브클래스라 ConnectionError로는 안 잡힘)도
+            # 같은 카테고리의 공백이었다 — urlopen() 연결 수립 단계의 SSL 에러는
+            # urllib이 자체적으로 URLError로 감싸 이미 재시도됐지만, resp.read()로
+            # 응답 바디를 받는 도중 TLS 레벨에서 나는 에러(레코드 복호화 실패,
+            # 예기치 않은 EOF 등)는 재시도 없이 바로 실패했다 (analysis_team
+            # execution 리포트 2026-11-29_0223 발견점 #1, synthesizer Top3 #2).
             last_err = e
             if isinstance(e, urllib.error.HTTPError) and e.code != 429 and not (500 <= e.code < 600):
                 # 영구적인 4xx(마켓 코드 오타, API 스펙 변경 등)는 재시도해도
