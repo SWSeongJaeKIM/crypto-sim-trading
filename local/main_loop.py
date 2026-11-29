@@ -579,15 +579,21 @@ def run_one_cycle(conn) -> float | None:
                 continue
             # 마지막 행이 아니라 df 전체(전략이 실제로 쓰는 범위)에서 NaN
             # 개수를 센다 — 신호 왜곡 가능성을 조기에 드러내기 위한 관측용
-            # 체크일 뿐, 신호 계산 자체는 건드리지 않는다.
+            # 체크일 뿐, 신호 계산 자체는 건드리지 않는다. 0 이하(비정상
+            # 가격)인 행도 같은 이유로 집계한다 — 가격 추출(위쪽)은 마지막
+            # 행만 >0을 확인해서, 중간 구간에 0/음수 값이 섞여도 지금까지는
+            # 어떤 경고 경로도 거치지 않고 그대로 전략에 들어갔다
+            # (analysis_team execution 리포트 2026-11-29_0117 발견점 #1,
+            # synthesizer Top3 #3).
             nan_count = int(df["close"].isna().sum())
-            if nan_count > 0:
+            bad_count = int((df["close"] <= 0).sum())
+            if nan_count > 0 or bad_count > 0:
                 last_logged = _warned_candle_nan.get(coin)
                 if last_logged is None or (now_mono - last_logged) >= _CANDLE_NAN_LOG_INTERVAL_SEC:
-                    log.warning(f"[{coin}] 캔들 중 {nan_count}개 행의 close가 NaN — 마지막 행은 "
-                                 f"정상이라 가격 추출/신선도 체크는 통과했지만, 전략이 보는 "
-                                 f"전체 구간에 이상치가 섞여 신호가 왜곡될 수 있음 (같은 코인은 "
-                                 f"{_CANDLE_NAN_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
+                    log.warning(f"[{coin}] 캔들 중 NaN {nan_count}개 + 0이하 {bad_count}개 행의 close "
+                                 f"이상치 — 마지막 행은 정상이라 가격 추출/신선도 체크는 통과했지만, "
+                                 f"전략이 보는 전체 구간에 이상치가 섞여 신호가 왜곡될 수 있음 (같은 "
+                                 f"코인은 {_CANDLE_NAN_LOG_INTERVAL_SEC}초 내 반복 경고 생략)")
                     _warned_candle_nan[coin] = now_mono
             else:
                 _warned_candle_nan.pop(coin, None)  # 복구됐으니 다음에 다시 섞이면 즉시 경고
