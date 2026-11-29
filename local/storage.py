@@ -109,6 +109,22 @@ def db_file_size_mb() -> float:
         return 0.0
 
 
+def trades_row_count(conn) -> int:
+    """trades 테이블의 전체 행 수. trades는 1차 원장이라 predictions/snapshots/
+    model_trainings/slot_values와 달리 prune 대상이 아니고(아래 prune_* 함수들
+    주석 참고), 그래서 다른 append-only 테이블들과 달리 "지금 보관주기 정리가
+    필요한 시점인지"를 사람이 숫자로 판단할 근거가 없었다. db_file_size_mb()와
+    같은 패턴의 순수 관측용 헬퍼 — 스키마/데이터는 전혀 건드리지 않고, 삭제
+    정책 자체는 1차 원장 특성상 신중해야 하므로 이 함수가 결정하지 않는다
+    (analysis_team storage 리포트 2026-11-29_0517 발견점 #1, 구체적 제안).
+
+    COUNT(*)는 테이블이 커지면 가벼운 쿼리가 아니게 될 수 있으므로(같은 리포트의
+    트레이드오프), 대시보드의 15초 폴링 경로에는 넣지 말고 수동/저빈도 점검용
+    으로만 호출할 것 — 지금은 아무 호출부도 없다."""
+    row = conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()
+    return row["c"] if row is not None else 0
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS portfolios (
     strategy TEXT PRIMARY KEY,
