@@ -10,7 +10,11 @@ local/last_db_error.json
 local/live_trading.log
 local/live_trading_state.json
 local/live_trade_history.json
+local/binance_trading.log
+local/binance_trading_state.json
+local/binance_trade_history.json
 
 __pycache__/
 *.pyc
 local/live_trading_config.json
+local/binance_trading_config.json

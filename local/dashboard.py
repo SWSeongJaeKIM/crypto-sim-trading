@@ -26,6 +26,8 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request
 
+import binance_client
+import binance_trading_config as bnc
 import data_fetcher
 import live_trading_config as ltc
 import lstm_model
@@ -241,7 +243,8 @@ PAGE = """
     <button class="tab-btn active" id="tab-btn-trading" onclick="showTab('trading')">모의투자</button>
     <button class="tab-btn" id="tab-btn-analysis" onclick="showTab('analysis')">🤖 AI 분석팀</button>
     <button class="tab-btn" id="tab-btn-verify" onclick="showTab('verify')">🔍 원장 검증</button>
-    <button class="tab-btn" id="tab-btn-live" onclick="showTab('live')">💰 실거래</button>
+    <button class="tab-btn" id="tab-btn-live" onclick="showTab('live')">💰 실거래(업비트)</button>
+    <button class="tab-btn" id="tab-btn-binance" onclick="showTab('binance')">💠 실거래(바이낸스)</button>
   </div>
 
   <div class="tab-page active" id="tab-trading">
@@ -371,19 +374,84 @@ PAGE = """
     <pre id="live-log" style="background:#1a1d24; border:1px solid #2a2d35; border-radius:8px; padding:12px; font-size:11px; color:#9aa0a6; max-height:300px; overflow-y:auto; white-space:pre-wrap;">불러오는 중...</pre>
   </div>
 
+  <div class="tab-page" id="tab-binance">
+    <div style="background:#3a1f1f; color:#fca5a5; border:1px solid #7f1d1d; border-radius:8px; padding:10px 14px; font-size:13px; margin-bottom:16px;">
+      ⚠ 이 탭은 실제 바이낸스 USDT-M 선물 계좌로 실제 돈을 거래합니다. 업비트 탭과 완전히 독립된
+      별도 기능(별도 한도/잔고/포지션)이며, <b>최대 2배 레버리지 + 롱/숏 포지션</b>을 씁니다 — 현물
+      (업비트)보다 변동성·청산 위험이 큽니다. API 키는 <b>출금 권한 없이</b> 발급하세요(선물 거래
+      권한만). 이미 포지션이 열려있는 코인은 자동으로 거래 허용 목록에서 제외됩니다.
+    </div>
+
+    <h3>⚙ 설정</h3>
+    <div class="card" style="margin-bottom:16px;">
+      <div style="display:grid; grid-template-columns: 160px 1fr; gap:10px 12px; align-items:center; font-size:13px;">
+        <label>바이낸스 API Key</label>
+        <input type="text" id="bn-api-key" placeholder="저장된 키가 있으면 비워두면 유지됩니다" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>바이낸스 Secret Key</label>
+        <input type="password" id="bn-api-secret" placeholder="저장된 키가 있으면 비워두면 유지됩니다" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>가용 금액 한도 (USDT)</label>
+        <input type="number" id="bn-max-capital" placeholder="예: 100" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>레버리지 (최대 2배)</label>
+        <select id="bn-leverage" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+          <option value="1">1배 (레버리지 없음)</option>
+          <option value="2">2배</option>
+        </select>
+
+        <label>일일 손실 한도 (USDT)</label>
+        <input type="number" id="bn-daily-loss-limit" placeholder="예: 10 (0이면 비활성화)" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>자동 손절 (증거금 대비 %, 필수)</label>
+        <input type="number" id="bn-stop-loss-pct" placeholder="예: 15 (필수 — 0이면 Start 불가)" style="background:#1a1d24; color:#e6e6e6; border:1px solid #2a2d35; border-radius:6px; padding:6px 10px;">
+
+        <label>거래 허용 코인</label>
+        <div id="bn-coin-checkboxes" style="display:flex; flex-wrap:wrap; gap:12px;"></div>
+      </div>
+      <div style="margin-top:14px; display:flex; gap:8px; align-items:center;">
+        <button onclick="saveBinanceConfig()" style="background:#2563eb; color:#fff; border:none; border-radius:6px; padding:8px 16px; font-size:13px; cursor:pointer;">설정 저장</button>
+        <span id="bn-config-msg" style="font-size:12px; color:#9aa0a6;"></span>
+      </div>
+    </div>
+
+    <h3>💳 바이낸스 실제 잔고</h3>
+    <div class="card" id="bn-balance-card" style="margin-bottom:16px;">불러오는 중...</div>
+
+    <h3>📊 봉 포지션 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(봉이 직접 연 롱/숏 포지션만 — 청산가/자동손절가 포함)</span></h3>
+    <div class="card" id="bn-positions-card" style="margin-bottom:16px;">불러오는 중...</div>
+
+    <h3>▶ 실행 제어</h3>
+    <div class="card" style="margin-bottom:16px;">
+      <div id="bn-run-status" style="font-size:14px; margin-bottom:10px;">상태 확인 중...</div>
+      <button id="bn-start-btn" onclick="startBinanceTrading()" style="background:#16a34a; color:#fff; border:none; border-radius:6px; padding:10px 20px; font-size:14px; cursor:pointer; margin-right:8px;">▶ Start (실거래 시작)</button>
+      <button id="bn-stop-btn" onclick="stopBinanceTrading()" style="background:#dc2626; color:#fff; border:none; border-radius:6px; padding:10px 20px; font-size:14px; cursor:pointer;">■ Stop (신규 진입 중단)</button>
+      <div id="bn-action-msg" style="font-size:12px; color:#9aa0a6; margin-top:8px;"></div>
+    </div>
+
+    <h3>📈 코인별 가격 + 롱/숏 진입·청산 시점 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(최근 120개 분봉 — 3초마다 갱신)</span></h3>
+    <div id="bn-charts" style="margin-bottom:16px;"></div>
+
+    <h3>📋 최근 로그</h3>
+    <pre id="bn-log" style="background:#1a1d24; border:1px solid #2a2d35; border-radius:8px; padding:12px; font-size:11px; color:#9aa0a6; max-height:300px; overflow-y:auto; white-space:pre-wrap;">불러오는 중...</pre>
+  </div>
+
 <script>
 function showTab(name) {
   document.getElementById('tab-trading').classList.toggle('active', name === 'trading');
   document.getElementById('tab-analysis').classList.toggle('active', name === 'analysis');
   document.getElementById('tab-verify').classList.toggle('active', name === 'verify');
   document.getElementById('tab-live').classList.toggle('active', name === 'live');
+  document.getElementById('tab-binance').classList.toggle('active', name === 'binance');
   document.getElementById('tab-btn-trading').classList.toggle('active', name === 'trading');
   document.getElementById('tab-btn-analysis').classList.toggle('active', name === 'analysis');
   document.getElementById('tab-btn-verify').classList.toggle('active', name === 'verify');
   document.getElementById('tab-btn-live').classList.toggle('active', name === 'live');
+  document.getElementById('tab-btn-binance').classList.toggle('active', name === 'binance');
   if (name === 'analysis') loadAnalysis();
   if (name === 'verify') loadVerify();
   if (name === 'live') { loadLiveStatus(); loadLiveChart(); }
+  if (name === 'binance') { loadBinanceStatus(); loadBinanceChart(); }
 }
 
 let lastTradesData = null;  // 마지막으로 받은 d.trades — 필터 select를 바꿀 때 재요청 없이 다시 그리는 데 사용
@@ -1191,6 +1259,317 @@ async function adoptLiveBalance(coin) {
   }
 }
 
+// ===== 바이낸스(USDT-M 선물) 탭 =====
+let lastBinancePositions = {}; // coin -> position(진입가/레버리지 등) — 그래프 진입가 라인에 사용
+
+async function loadBinanceStatus() {
+  const runStatusEl = document.getElementById('bn-run-status');
+  const balanceEl = document.getElementById('bn-balance-card');
+  const positionsEl = document.getElementById('bn-positions-card');
+  const logEl = document.getElementById('bn-log');
+  try {
+    const res = await fetch('/api/binance/status');
+    const d = await res.json();
+    lastBinancePositions = {};
+    (d.positions || []).forEach(p => { lastBinancePositions[p.coin] = p; });
+
+    if (d.config.running) {
+      runStatusEl.innerHTML = `<span style="color:#4ade80;">● 실행 중</span> — 시작: ${d.config.started_at ? new Date(d.config.started_at).toLocaleString() : '-'} &nbsp;레버리지 ${d.config.leverage}배`;
+    } else {
+      const reason = d.config.stop_reason ? ` (사유: ${d.config.stop_reason})` : '';
+      runStatusEl.innerHTML = `<span style="color:#9aa0a6;">○ 정지됨</span>${reason} &nbsp;(자동 손절 감시는 포지션이 남아있는 한 계속 작동)`;
+    }
+    document.getElementById('bn-start-btn').disabled = d.config.running;
+    document.getElementById('bn-stop-btn').disabled = !d.config.running;
+
+    const heldCoins = new Set((d.balance && d.balance.held_coins) || []);
+    renderBinanceCoinCheckboxes(d.config.allowed_coins || [], heldCoins);
+
+    document.getElementById('bn-max-capital').value = d.config.max_capital_usdt || '';
+    document.getElementById('bn-daily-loss-limit').value = d.config.daily_loss_limit_usdt || '';
+    document.getElementById('bn-stop-loss-pct').value = d.config.stop_loss_pct || '';
+    document.getElementById('bn-leverage').value = String(d.config.leverage || 1);
+
+    if (d.balance) {
+      const allowedSet4 = new Set(d.config.allowed_coins || []);
+      const managedCoins = new Set((d.positions || []).map(p => p.coin));
+      // 허용 목록에 있고 실제 포지션도 열려있지만, 봉이 아직 "인정"하지 않은(=managed
+      // 안 된) 코인만 골라 인정 버튼을 보여준다 — 업비트 탭의 "봉 투자금으로 인정"과 동일한 역할.
+      const unmanagedRows = (d.balance.held_coins || [])
+        .filter(c => allowedSet4.has(c) && !managedCoins.has(c) && !d.config.running)
+        .map(c => `<div style="display:flex; align-items:center; gap:8px; margin-top:6px;">
+          <span style="color:#f59e0b; font-size:12px;">${c}: 포지션이 열려있지만 봉이 관리하지 않음</span>
+          <button onclick="adoptBinancePosition('${c}')" style="background:#374151; color:#e6e6e6; border:1px solid #4b5563; border-radius:5px; padding:3px 8px; font-size:11px; cursor:pointer;">이 포지션을 봉 투자금으로 인정</button>
+        </div>`).join('');
+      balanceEl.innerHTML = `<div style="font-size:15px;">USDT 가용잔고: ${d.balance.usdt.toLocaleString(undefined, {maximumFractionDigits: 2})} USDT</div>${unmanagedRows}`;
+    } else if (d.balance_error) {
+      balanceEl.innerHTML = `<span style="color:#f87171;">잔고 조회 실패: ${d.balance_error}</span>`;
+    } else {
+      balanceEl.innerHTML = `<span style="color:#9aa0a6;">API 키를 설정하면 실제 잔고가 여기 표시됩니다.</span>`;
+    }
+
+    logEl.textContent = (d.recent_log && d.recent_log.length) ? d.recent_log.join(String.fromCharCode(10)) : '(아직 로그 없음)';
+
+    const positions = d.positions || [];
+    if (positions.length === 0) {
+      positionsEl.innerHTML = '<span style="color:#9aa0a6;">봉이 보유 중인 포지션이 없습니다.</span>';
+    } else {
+      const allowedSet3 = new Set(d.config.allowed_coins || []);
+      positionsEl.innerHTML = positions.map(p => {
+        const sideColor = p.side === 'LONG' ? '#22c55e' : '#f87171';
+        const sideLabel = p.side === 'LONG' ? '롱' : '숏';
+        const pnlColor = p.pnl_usdt >= 0 ? '#22c55e' : '#f87171';
+        const pnlText = `${p.pnl_usdt >= 0 ? '+' : ''}${p.pnl_usdt.toFixed(2)} USDT (${p.pnl_pct >= 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%)`;
+        const stopText = p.stop_loss_price ? `자동손절가 ${p.stop_loss_price.toFixed(2)}` : '';
+        const liqText = p.liquidation_price ? `청산가 ${p.liquidation_price.toFixed(2)}` : '';
+        return `<div style="padding:6px 0; border-bottom:1px solid #2a2d35;">
+          <div style="display:flex; justify-content:space-between;">
+            <span><b>${p.coin}</b> <span style="color:${sideColor};font-weight:600;">${sideLabel}</span> &nbsp;${p.amt} 개 &nbsp;${p.leverage}배 &nbsp;진입가 ${p.entry_price.toLocaleString(undefined,{maximumFractionDigits:2})}</span>
+            <span style="color:${pnlColor}; font-weight:600;">${pnlText}</span>
+          </div>
+          <div style="font-size:11px; color:#9aa0a6; margin-top:2px;">증거금 ${p.margin_usdt.toFixed(2)} USDT &nbsp;${stopText} &nbsp;${liqText}</div>
+        </div>`;
+      }).join('');
+    }
+  } catch (e) {
+    runStatusEl.innerText = '상태 조회 실패';
+  }
+}
+
+function renderBinanceCoinCheckboxes(allowedCoins, heldCoins) {
+  const container = document.getElementById('bn-coin-checkboxes');
+  const allowedSet = new Set(allowedCoins);
+  container.innerHTML = ALL_COINS.map(coin => {
+    const isHeld = heldCoins.has(coin);
+    const checked = allowedSet.has(coin) ? 'checked' : '';
+    const disabled = isHeld ? 'disabled' : '';
+    const label = isHeld ? `${coin} <span style="color:#f59e0b;font-size:11px;">(포지션 보유 중이라 제외)</span>` : coin;
+    return `<label style="display:flex; align-items:center; gap:4px;">
+      <input type="checkbox" class="bn-coin-cb" value="${coin}" ${checked} ${disabled}>${label}
+    </label>`;
+  }).join('');
+}
+
+async function loadBinanceChart() {
+  const container = document.getElementById('bn-charts');
+  try {
+    const res = await fetch('/api/binance/chart');
+    const d = await res.json();
+    const coins = Object.keys(d.series || {});
+    if (coins.length === 0) {
+      container.innerHTML = '<div class="card" style="color:#9aa0a6;">거래 허용 코인을 설정하면 여기에 가격 그래프가 표시됩니다.</div>';
+      return;
+    }
+    container.innerHTML = coins.map(coin => renderBinanceCoinChart(coin, d.series[coin], (d.trades || {})[coin] || [])).join('');
+  } catch (e) {
+    container.innerHTML = '<div class="card" style="color:#f87171;">차트 데이터를 불러오지 못했습니다.</div>';
+  }
+}
+
+// 업비트 탭의 renderLiveCoinChart와 거의 동일한 구조(캔들+거래량+마커)지만,
+// 매수/매도 대신 롱/숏 진입·청산을 표시하고, 평단가 라인 대신 진입가 라인을 그린다.
+function renderBinanceCoinChart(coin, s, trades) {
+  const W = 780;
+  const H_PRICE = 260, H_VOL = 70, GAP = 4;
+  const H = H_PRICE + GAP + H_VOL;
+  const PAD_L = 64, PAD_R = 15, PAD_T = 20, PAD_B = 10;
+  const opens = s.open || [], highs = s.high || [], lows = s.low || [], closes = s.close || [], volumes = s.volume || [];
+  const n = closes.length;
+  if (n < 2) {
+    return `<div class="card" style="margin-bottom:10px;"><b>${coin}</b> <span style="color:#9aa0a6;">캔들 데이터 부족</span></div>`;
+  }
+
+  const minP = Math.min(...lows), maxP = Math.max(...highs);
+  const range = (maxP - minP) || 1;
+  const padRange = range * 0.12;
+  const yMin = minP - padRange, yMax = maxP + padRange;
+  const yAt = p => PAD_T + (1 - (p - yMin) / (yMax - yMin)) * (H_PRICE - PAD_T - PAD_B);
+
+  const volTop = H_PRICE + GAP;
+  const maxVol = Math.max(...volumes) || 1;
+  const volH = p => (p / maxVol) * (H_VOL - 4);
+
+  const plotW = W - PAD_L - PAD_R;
+  const slot = plotW / n;
+  const bodyW = Math.max(2, slot * 0.6);
+  const xAt = i => PAD_L + slot * (i + 0.5);
+
+  const candles = [];
+  const volBars = [];
+  for (let i = 0; i < n; i++) {
+    const o = opens[i], h = highs[i], l = lows[i], c = closes[i];
+    const up = c >= o;
+    const color = up ? UP_COLOR : DOWN_COLOR;
+    const x = xAt(i);
+    const yHigh = yAt(h), yLow = yAt(l);
+    const yOpen = yAt(o), yClose = yAt(c);
+    const bodyTop = Math.min(yOpen, yClose);
+    const bodyH = Math.max(1, Math.abs(yClose - yOpen));
+    candles.push(
+      `<line x1="${x}" y1="${yHigh}" x2="${x}" y2="${yLow}" stroke="${color}" stroke-width="1"/>` +
+      `<rect x="${(x - bodyW / 2).toFixed(1)}" y="${bodyTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bodyH.toFixed(1)}" fill="${color}"/>`
+    );
+    const vh = volH(volumes[i] || 0);
+    volBars.push(`<rect x="${(x - bodyW / 2).toFixed(1)}" y="${(volTop + H_VOL - 4 - vh).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${Math.max(1, vh).toFixed(1)}" fill="${color}" opacity="0.7"/>`);
+  }
+
+  const times = (s.t || []).map(t => new Date(t).getTime());
+  const markers = trades.map(tr => {
+    const tradeMs = new Date(tr.ts).getTime();
+    let idx = 0, best = Infinity;
+    for (let i = 0; i < times.length; i++) {
+      const diff = Math.abs(times[i] - tradeMs);
+      if (diff < best) { best = diff; idx = i; }
+    }
+    const x = xAt(idx);
+    const isOpen = tr.action === 'OPEN';
+    const isLong = tr.side === 'LONG';
+    // 롱 진입/숏 청산은 "사는 방향"이라 아래쪽 초록 화살표, 숏 진입/롱 청산은
+    // "파는 방향"이라 위쪽 빨강 화살표 — 업비트 탭의 매수/매도 색 규칙과 통일.
+    const isBuyLike = (isOpen && isLong) || (!isOpen && !isLong);
+    const y = isBuyLike ? yAt(lows[idx]) + 14 : yAt(highs[idx]) - 14;
+    const color = isBuyLike ? '#22c55e' : '#ef4444';
+    const actionLabel = tr.action === 'STOP_LOSS' ? '자동손절' : (isOpen ? '진입' : '청산');
+    const sideLabel = isLong ? '롱' : '숏';
+    const label = `${sideLabel} ${actionLabel} 증거금 ${Math.round(tr.margin_usdt).toLocaleString()} USDT @ ${tr.price.toFixed(2)}`;
+    const arrow = isBuyLike
+      ? `<path d="M ${x} ${y+11} L ${x-8} ${y-3} L ${x+8} ${y-3} Z" fill="${color}" stroke="#0b0d12" stroke-width="1"><title>${label}</title></path>`
+      : `<path d="M ${x} ${y-11} L ${x-8} ${y+3} L ${x+8} ${y+3} Z" fill="${color}" stroke="#0b0d12" stroke-width="1"><title>${label}</title></path>`;
+    return arrow;
+  }).join('');
+
+  // 봉이 보유 중인 포지션의 진입가 + 자동손절가를 가로 라인으로 표시
+  const pos = lastBinancePositions[coin];
+  let posLines = '';
+  if (pos) {
+    if (pos.entry_price >= yMin && pos.entry_price <= yMax) {
+      const y = yAt(pos.entry_price);
+      const sideLabel = pos.side === 'LONG' ? '롱' : '숏';
+      posLines += `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#fbbf24" stroke-width="1" stroke-dasharray="4,3"/>` +
+                  `<text x="${W - PAD_R - 2}" y="${(y - 3).toFixed(1)}" fill="#fbbf24" font-size="10" text-anchor="end">${sideLabel} 진입가 ${pos.entry_price.toFixed(2)}</text>`;
+    }
+    if (pos.stop_loss_price && pos.stop_loss_price >= yMin && pos.stop_loss_price <= yMax) {
+      const y = yAt(pos.stop_loss_price);
+      posLines += `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#f87171" stroke-width="1" stroke-dasharray="2,3"/>` +
+                  `<text x="${PAD_L + 2}" y="${(y - 3).toFixed(1)}" fill="#f87171" font-size="10">자동손절 ${pos.stop_loss_price.toFixed(2)}</text>`;
+    }
+  }
+
+  const lastOpen = opens[n - 1], lastHigh = highs[n - 1], lastLow = lows[n - 1], lastClose = closes[n - 1];
+  const prevClose = closes[n - 2];
+  const chgPct = ((lastClose - prevClose) / prevClose * 100);
+  const chgColor = chgPct >= 0 ? UP_COLOR : DOWN_COLOR;
+  const fmt = v => v >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(2);
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map(f => {
+    const y = PAD_T + f * (H_PRICE - PAD_T - PAD_B);
+    const price = yMax - f * (yMax - yMin);
+    return `<line x1="${PAD_L}" y1="${y.toFixed(1)}" x2="${W - PAD_R}" y2="${y.toFixed(1)}" stroke="#262a33" stroke-width="1"/>` +
+           `<text x="2" y="${(y + 4).toFixed(1)}" fill="#9aa0a6" font-size="10">${Math.round(price).toLocaleString()}</text>`;
+  }).join('');
+
+  return `<div class="card" style="margin-bottom:10px; background:#15171c;">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:4px; flex-wrap:wrap; gap:6px;">
+      <span>
+        <b>${coin}/USDT (선물)</b>&nbsp;&nbsp;
+        <span style="color:#9aa0a6; font-size:12px;">시</span> ${fmt(lastOpen)}
+        <span style="color:#9aa0a6; font-size:12px;"> 고</span> ${fmt(lastHigh)}
+        <span style="color:#9aa0a6; font-size:12px;"> 저</span> ${fmt(lastLow)}
+        <span style="color:#9aa0a6; font-size:12px;"> 종</span> ${fmt(lastClose)}
+      </span>
+      <span style="color:${chgColor}; font-size:13px; font-weight:600;">${fmt(lastClose)} (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;">
+      ${gridLines}
+      ${candles.join('')}
+      ${posLines}
+      ${markers}
+      <line x1="${PAD_L}" y1="${volTop}" x2="${W - PAD_R}" y2="${volTop}" stroke="#262a33" stroke-width="1"/>
+      <text x="2" y="${volTop + 10}" fill="#9aa0a6" font-size="10">거래량</text>
+      ${volBars.join('')}
+    </svg>
+    <div style="font-size:11px; color:#9aa0a6; margin-top:2px;">
+      <span style="color:${UP_COLOR};">■</span> 양봉&nbsp;&nbsp;<span style="color:${DOWN_COLOR};">■</span> 음봉&nbsp;&nbsp;
+      <span style="color:#22c55e;">▲</span> 롱 진입/숏 청산&nbsp;&nbsp;<span style="color:#ef4444;">▼</span> 숏 진입/롱 청산&nbsp;&nbsp;
+      <span style="color:#fbbf24;">┄</span> 진입가&nbsp;&nbsp;<span style="color:#f87171;">┄</span> 자동손절가
+    </div>
+  </div>`;
+}
+
+async function saveBinanceConfig() {
+  const msgEl = document.getElementById('bn-config-msg');
+  const selectedCoins = Array.from(document.querySelectorAll('.bn-coin-cb:checked')).map(el => el.value);
+  const body = {
+    api_key: document.getElementById('bn-api-key').value.trim(),
+    api_secret: document.getElementById('bn-api-secret').value.trim(),
+    max_capital_usdt: parseFloat(document.getElementById('bn-max-capital').value) || 0,
+    leverage: parseInt(document.getElementById('bn-leverage').value, 10) || 1,
+    daily_loss_limit_usdt: parseFloat(document.getElementById('bn-daily-loss-limit').value) || 0,
+    stop_loss_pct: parseFloat(document.getElementById('bn-stop-loss-pct').value) || 0,
+    allowed_coins: selectedCoins,
+  };
+  msgEl.innerText = '저장 중...';
+  try {
+    const res = await fetch('/api/binance/config', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      msgEl.innerText = `저장 실패: ${d.error || '알 수 없는 오류'}`;
+      return;
+    }
+    msgEl.innerText = '저장됨';
+    document.getElementById('bn-api-key').value = '';
+    document.getElementById('bn-api-secret').value = '';
+    await loadBinanceStatus();
+  } catch (e) {
+    msgEl.innerText = '저장 중 네트워크 오류';
+  }
+}
+
+async function startBinanceTrading() {
+  const msgEl = document.getElementById('bn-action-msg');
+  if (!confirm('실제 바이낸스 선물 계좌로 자동매매를 시작합니다. 레버리지와 롱/숏 포지션이 걸린 실제 돈이 거래됩니다. 계속할까요?')) return;
+  msgEl.innerText = '시작 중...';
+  try {
+    const res = await fetch('/api/binance/start', { method: 'POST' });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? '시작됨' : `시작 실패: ${d.error || ''}`;
+    await loadBinanceStatus();
+  } catch (e) {
+    msgEl.innerText = '시작 중 네트워크 오류';
+  }
+}
+
+async function stopBinanceTrading() {
+  const msgEl = document.getElementById('bn-action-msg');
+  msgEl.innerText = '정지 중...';
+  try {
+    const res = await fetch('/api/binance/stop', { method: 'POST' });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? (d.note || '정지됨') : `정지 실패: ${d.error || ''}`;
+    await loadBinanceStatus();
+  } catch (e) {
+    msgEl.innerText = '정지 중 네트워크 오류';
+  }
+}
+
+async function adoptBinancePosition(coin) {
+  const msgEl = document.getElementById('bn-action-msg');
+  if (!confirm(`${coin}의 현재 포지션 전체를 봉 투자금으로 인정합니다. 이후 봉이 이 포지션을 관리(반대 신호 청산, 자동 손절 포함)합니다. 계속할까요?`)) return;
+  msgEl.innerText = `${coin} 인정 처리 중...`;
+  try {
+    const res = await fetch('/api/binance/adopt_position', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({coin}),
+    });
+    const d = await res.json();
+    msgEl.innerText = res.ok ? d.note : `실패: ${d.error || ''}`;
+    await loadBinanceStatus();
+  } catch (e) {
+    msgEl.innerText = '네트워크 오류';
+  }
+}
+
 async function load() {
   const res = await fetch('/api/data');
   const d = await res.json();
@@ -1273,6 +1652,12 @@ setInterval(() => {
   if (document.getElementById('tab-live').classList.contains('active')) {
     loadLiveStatus();
     loadLiveChart();
+  }
+}, 3000);
+setInterval(() => {
+  if (document.getElementById('tab-binance').classList.contains('active')) {
+    loadBinanceStatus();
+    loadBinanceChart();
   }
 }, 3000);
 </script>
@@ -1802,6 +2187,286 @@ def api_live_adopt_balance():
         "estimated_value_krw": estimated_value,
         "note": f"{coin} 보유 수량 {bal}개(약 {estimated_value:,.0f}원)를 봉 투자금으로 인정했습니다. "
                 f"다음 Start부터 이 코인을 자유롭게 매매합니다.",
+    })
+
+
+# ===== 실거래(바이낸스 USDT-M 선물) =====
+_BINANCE_TRADING_PROCESS: subprocess.Popen | None = None
+_BINANCE_STATE_PATH = Path(__file__).parent / "binance_trading_state.json"
+
+
+def _load_binance_state() -> dict:
+    if not _BINANCE_STATE_PATH.exists():
+        return {"margin_usdt_by_coin": {}, "side_by_coin": {}, "total_margin_usdt": 0.0}
+    try:
+        return json.loads(_BINANCE_STATE_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {"margin_usdt_by_coin": {}, "side_by_coin": {}, "total_margin_usdt": 0.0}
+
+
+def _save_binance_state(state: dict) -> None:
+    _BINANCE_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+@app.route("/api/binance/status")
+def api_binance_status():
+    """바이낸스 설정 + 실제 잔고/포지션(연결 가능할 때만)을 함께 반환."""
+    config = bnc.load_config()
+    result = {"config": config.to_public_dict(), "balance": None, "balance_error": None}
+
+    if config.has_credentials:
+        try:
+            client = binance_client.BinanceClient(binance_client.BinanceCredentials(config.api_key, config.api_secret))
+            usdt = client.get_usdt_balance()
+            raw_positions = client.get_positions()  # {symbol: {...}}
+            held_coins = sorted({sym[:-4] for sym in raw_positions.keys() if sym.endswith("USDT")})
+            result["balance"] = {"usdt": usdt, "held_coins": held_coins}
+
+            # 봉 포지션: 이 루프가 연(margin_usdt_by_coin에 기록된) 코인만 대상으로
+            # 현재 마크프라이스 기준 평가손익/청산가/자동손절가를 계산한다.
+            state = _load_binance_state()
+            margin_by_coin = state.get("margin_usdt_by_coin", {})
+            side_by_coin = state.get("side_by_coin", {})
+            positions = []
+            for coin, margin in margin_by_coin.items():
+                if margin <= 0:
+                    continue
+                symbol = binance_client.to_symbol(coin)
+                pos = raw_positions.get(symbol)
+                if not pos:
+                    continue
+                side = side_by_coin.get(coin, "LONG")
+                leverage = pos["leverage"] or config.effective_leverage
+                price_change_pct = (pos["mark_price"] - pos["entry_price"]) / pos["entry_price"] * 100 if pos["entry_price"] else 0
+                if side == "SHORT":
+                    price_change_pct = -price_change_pct
+                pnl_pct = price_change_pct * leverage
+                pnl_usdt = margin * pnl_pct / 100
+                # 자동손절이 걸리는 가격(참고용 표시) — entry 대비 몇 % 움직이면
+                # stop_loss_pct(증거금 대비)에 도달하는지 역산한 가격.
+                stop_price = None
+                if config.stop_loss_pct > 0 and leverage > 0 and pos["entry_price"]:
+                    move_needed_pct = config.stop_loss_pct / leverage
+                    if side == "LONG":
+                        stop_price = pos["entry_price"] * (1 - move_needed_pct / 100)
+                    else:
+                        stop_price = pos["entry_price"] * (1 + move_needed_pct / 100)
+                positions.append({
+                    "coin": coin,
+                    "side": side,
+                    "amt": abs(pos["amt"]),
+                    "entry_price": pos["entry_price"],
+                    "mark_price": pos["mark_price"],
+                    "leverage": leverage,
+                    "margin_usdt": margin,
+                    "pnl_usdt": pnl_usdt,
+                    "pnl_pct": pnl_pct,
+                    "liquidation_price": pos["liquidation_price"],
+                    "stop_loss_price": stop_price,
+                })
+            result["positions"] = positions
+        except binance_client.BinanceAPIError as e:
+            result["balance_error"] = f"code={e.code}: {e.msg}"
+        except Exception as e:
+            result["balance_error"] = f"연결 실패: {e}"
+
+    log_path = Path(__file__).parent / "binance_trading.log"
+    result["recent_log"] = []
+    if log_path.exists():
+        try:
+            lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            result["recent_log"] = lines[-30:]
+        except OSError:
+            pass
+
+    return jsonify(result)
+
+
+@app.route("/api/binance/chart")
+def api_binance_chart():
+    """바이낸스 탭 그래프용: 허용 코인별 최근 가격 캔들 + 이 루프가 실행한 진입/청산 마커.
+    가격 캔들은 업비트 KRW마켓 데이터를 쓰는 data_fetcher를 그대로 재사용한다(코인 자체의
+    가격 흐름을 보여주는 용도라 거래소가 달라도 패턴은 사실상 동일 — USDT 환산 등락률 기준)."""
+    config = bnc.load_config()
+    coins = config.allowed_coins or []
+
+    series = {}
+    if coins:
+        try:
+            candles = data_fetcher.fetch_all_latest_candles(count=120)
+        except Exception:
+            candles = {}
+        for coin in coins:
+            df = candles.get(coin)
+            if df is None or df.empty:
+                continue
+            series[coin] = {
+                "t": [str(x) for x in df["open_time"].tolist()],
+                "open": [float(x) for x in df["open"].tolist()],
+                "high": [float(x) for x in df["high"].tolist()],
+                "low": [float(x) for x in df["low"].tolist()],
+                "close": [float(x) for x in df["close"].tolist()],
+                "volume": [float(x) for x in df["volume"].tolist()],
+            }
+
+    trades_by_coin: dict[str, list] = {c: [] for c in coins}
+    history_path = Path(__file__).parent / "binance_trade_history.json"
+    if history_path.exists():
+        try:
+            history = json.loads(history_path.read_text(encoding="utf-8"))
+            for t in history:
+                if t.get("coin") in trades_by_coin:
+                    trades_by_coin[t["coin"]].append(t)
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    return jsonify({"series": series, "trades": trades_by_coin})
+
+
+@app.route("/api/binance/config", methods=["POST"])
+def api_binance_config_save():
+    """설정 저장. 실행 중에는 Stop부터 하라고 거부(업비트와 동일 원칙)."""
+    config = bnc.load_config()
+    if config.running:
+        return jsonify({"error": "실행 중에는 설정을 바꿀 수 없습니다. 먼저 정지(Stop)하세요."}), 400
+
+    body = request.get_json(force=True, silent=True) or {}
+
+    api_key = body.get("api_key", "").strip()
+    api_secret = body.get("api_secret", "").strip()
+    if api_key:
+        config.api_key = api_key
+    if api_secret:
+        config.api_secret = api_secret
+
+    try:
+        config.max_capital_usdt = max(0.0, float(body.get("max_capital_usdt", config.max_capital_usdt)))
+        config.daily_loss_limit_usdt = max(0.0, float(body.get("daily_loss_limit_usdt", config.daily_loss_limit_usdt)))
+        config.stop_loss_pct = max(0.0, float(body.get("stop_loss_pct", config.stop_loss_pct)))
+        if "leverage" in body:
+            config.leverage = int(body["leverage"])  # effective_leverage가 1~MAX_LEVERAGE로 다시 강제함
+    except (TypeError, ValueError):
+        return jsonify({"error": "금액/레버리지는 숫자여야 합니다."}), 400
+
+    requested_coins = body.get("allowed_coins")
+    if requested_coins is not None:
+        if not isinstance(requested_coins, list) or not all(isinstance(c, str) for c in requested_coins):
+            return jsonify({"error": "allowed_coins는 문자열 리스트여야 합니다."}), 400
+        # "이미 포지션이 열려있는 코인은 건들지 않는다" — 저장 시점에 실제 바이낸스
+        # 포지션을 조회해서 보유 중인 심볼은 강제로 제외한다.
+        open_positions: set[str] = set()
+        if config.has_credentials:
+            try:
+                client = binance_client.BinanceClient(binance_client.BinanceCredentials(config.api_key, config.api_secret))
+                raw_positions = client.get_positions()
+                open_positions = {sym[:-4] for sym in raw_positions.keys() if sym.endswith("USDT")}
+            except Exception:
+                pass
+        config.allowed_coins = bnc.compute_allowed_coins(requested_coins, open_positions)
+
+    bnc.save_config(config)
+    return jsonify({"ok": True, "config": config.to_public_dict()})
+
+
+@app.route("/api/binance/start", methods=["POST"])
+def api_binance_start():
+    """Start 버튼. binance_trading.py를 서브프로세스로 띄우고 running=True로 기록.
+    선물은 레버리지+숏까지 걸린 만큼, 업비트보다 사전 검증 항목이 하나 더 있다:
+    자동 손절(stop_loss_pct)이 설정되어 있지 않으면 아예 시작을 거부한다 —
+    "레버리지 있는 포지션을 손절 라인 없이 굴리지 않는다"는 요구사항을 코드로 강제."""
+    global _BINANCE_TRADING_PROCESS
+    config = bnc.load_config()
+
+    if not config.has_credentials:
+        return jsonify({"error": "바이낸스 API 키를 먼저 설정하세요."}), 400
+    if config.max_capital_usdt < 5:
+        return jsonify({"error": "가용 금액 한도가 너무 작습니다 (최소 5 USDT, 바이낸스 최소 명목가치 기준)."}), 400
+    if not config.allowed_coins:
+        return jsonify({"error": "거래 허용 코인을 최소 1개 이상 선택하세요."}), 400
+    if config.stop_loss_pct <= 0:
+        return jsonify({"error": "자동 손절(%)을 설정해야 시작할 수 있습니다. 레버리지 포지션은 손절 라인이 필수입니다."}), 400
+    if config.running:
+        return jsonify({"error": "이미 실행 중입니다."}), 400
+
+    try:
+        probe_client = binance_client.BinanceClient(binance_client.BinanceCredentials(config.api_key, config.api_secret))
+        probe_client.get_usdt_balance()
+    except binance_client.BinanceAPIError as e:
+        return jsonify({"error": f"바이낸스 연결 실패 — API 키/권한을 확인하세요: code={e.code} {e.msg}"}), 400
+    except Exception as e:
+        return jsonify({"error": f"바이낸스 연결 실패: {e}"}), 400
+
+    bnc.start_trading(config, current_equity_usdt=0.0)
+
+    binance_trading_path = Path(__file__).parent / "binance_trading.py"
+    _BINANCE_TRADING_PROCESS = subprocess.Popen(
+        [sys.executable, str(binance_trading_path)],
+        cwd=str(Path(__file__).parent),
+    )
+    return jsonify({"ok": True, "pid": _BINANCE_TRADING_PROCESS.pid})
+
+
+@app.route("/api/binance/stop", methods=["POST"])
+def api_binance_stop():
+    """Stop 버튼. running=False로 기록만 한다. 기존 포지션은 유지되지만,
+    binance_trading.py의 자동 손절 감시는 running 여부와 무관하게 계속 동작한다
+    (루프 자체는 남은 포지션이 있는 한 계속 돈다 — binance_trading.py의 main() 참고)."""
+    config = bnc.load_config()
+    bnc.stop_trading(config, reason="사용자 수동 정지")
+    return jsonify({"ok": True, "note": "신규 진입이 중단됩니다 (최대 1분 내 반영). 기존 포지션은 유지되며, 자동 손절 감시는 계속 작동합니다."})
+
+
+@app.route("/api/binance/adopt_position", methods=["POST"])
+def api_binance_adopt_position():
+    """"이 포지션을 봉 투자금으로 인정" 버튼 — adopt_balance의 선물 버전.
+    사용자가 Start 이후 거래소 앱 등에서 직접 연 포지션을, 봉이 관리하는
+    포지션으로 전환(margin_usdt_by_coin/side_by_coin에 등록)한다."""
+    config = bnc.load_config()
+    if config.running:
+        return jsonify({"error": "실행 중에는 인정할 수 없습니다. 먼저 정지(Stop)하세요."}), 400
+
+    body = request.get_json(force=True, silent=True) or {}
+    coin = body.get("coin")
+    if coin not in bnc.ALL_COINS:
+        return jsonify({"error": "알 수 없는 코인입니다."}), 400
+    if coin not in (config.allowed_coins or []):
+        return jsonify({"error": "거래 허용 목록에 없는 코인입니다. 먼저 설정에서 허용 코인으로 추가하세요."}), 400
+    if not config.has_credentials:
+        return jsonify({"error": "바이낸스 API 키가 설정되어 있지 않습니다."}), 400
+
+    try:
+        client = binance_client.BinanceClient(binance_client.BinanceCredentials(config.api_key, config.api_secret))
+        raw_positions = client.get_positions()
+    except binance_client.BinanceAPIError as e:
+        return jsonify({"error": f"바이낸스 조회 실패: code={e.code} {e.msg}"}), 400
+
+    symbol = binance_client.to_symbol(coin)
+    pos = raw_positions.get(symbol)
+    if not pos:
+        return jsonify({"error": f"{coin} 보유 포지션이 없습니다. 인정할 포지션이 없습니다."}), 400
+
+    side = "LONG" if pos["amt"] > 0 else "SHORT"
+    # 증거금 추정: 명목가치(수량 x 진입가) / 레버리지. 실제 격리증거금과는 소폭
+    # 차이날 수 있으나(수수료/펀딩비 등), 평가손익 계산의 기준점으로는 충분하다.
+    leverage = pos["leverage"] or config.effective_leverage
+    notional = abs(pos["amt"]) * pos["entry_price"]
+    margin_estimate = notional / leverage if leverage else notional
+
+    state = _load_binance_state()
+    margin_by_coin = state.setdefault("margin_usdt_by_coin", {})
+    side_by_coin = state.setdefault("side_by_coin", {})
+    margin_by_coin[coin] = margin_estimate
+    side_by_coin[coin] = side
+    state["total_margin_usdt"] = sum(margin_by_coin.values())
+    _save_binance_state(state)
+
+    return jsonify({
+        "ok": True,
+        "coin": coin,
+        "side": side,
+        "estimated_margin_usdt": margin_estimate,
+        "note": f"{coin} {side} 포지션(증거금 약 {margin_estimate:.2f} USDT)을 봉 투자금으로 인정했습니다. "
+                f"다음 Start부터 이 포지션을 봉이 관리합니다(반대 신호 시 청산, 자동 손절 대상 포함).",
     })
 
 
