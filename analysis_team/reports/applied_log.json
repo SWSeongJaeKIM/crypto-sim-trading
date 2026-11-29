@@ -3510,5 +3510,85 @@
         "decision": "skipped",
         "reason": "평균회귀 전략의 진입 조건 자체를 바꾸는 매매 핵심 판단이다. strategy 리포트가 스스로 이 변경이 진입 빈도를 크게 줄일 수 있다고 인정했고, 효과는 백테스트로만 검증 가능해 판단 기준 2번을 만족하지 못한다.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "fetch_minute_history()의 페이지네이션 종료 조건(oldest_time <= effective_cutoff or len(raw) < 200)이 '목표 기간 도달'과 'Upbit의 일시적으로 짧은 페이지 응답'을 구분하지 않아, 목표 도달 전에 count<200 응답을 받아도 조용히 정상 완료로 처리되던 문제에 관측용 경고 로그 추가 (data_fetcher.py 415~416행)",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "매매/학습 로직(is_partial 반환값)은 전혀 바꾸지 않고 log.warning 한 줄만 추가하는 순수 관측성 개선. 기존 count-clamp/cache-fallback 경고와 동일한 코인별 1시간 쓰로틀 패턴(dict+Lock)을 재사용해 로그 폭주 위험도 없음. _http_get_json을 모킹해 (1) 목표 도달 전 150개 응답 시 경고가 발생하고 is_partial은 그대로 False임을 확인, (2) 이미 cutoff에 도달한 정상 종료 케이스는 경고가 발생하지 않음을 확인해 코드 리뷰+시뮬레이션만으로 효과를 검증함.",
+        "commit": "2ab49b9d074bc4b9326297c778a8e97d56385596"
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "main_loop.py의 하루 1회 prune 블록에서 PRAGMA wal_checkpoint(TRUNCATE) 다음에 PRAGMA freelist_count를 조회해 trading.db 크기 로그에 함께 남김 — auto_vacuum=NONE이라 DELETE로 prune해도 파일 크기 자체는 줄지 않는 것을 운영자가 오해하지 않게 함 (storage 발견점 #1, 구체적 제안 #2, synthesizer Top3 #2)",
+        "role": "storage",
+        "decision": "applied",
+        "reason": "PRAGMA 조회 1회 추가뿐으로 매매/학습 로직과 무관하고 쓰기도 없어 위험이 거의 없음. synthesizer가 함께 제시한 VACUUM 도입(주 1회)은 파일 전체 재작성으로 1분 매매 사이클 지연 위험이 있어 '이번 라운드는 로깅만으로 범위 제한'이라는 execution/storage 리포트의 권고를 그대로 따라 보류하고, 더 가벼운 관측 전용 대안만 반영함. sqlite3 :memory: DB에서 DELETE 후 freelist_count가 실제로 증가하는 것을 확인해 PRAGMA 동작을 검증함.",
+        "commit": "4e9f60027e7cd7044ac3d187f9a8aa893a3fa55a"
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "main_loop.py의 load_or_new_portfolio()에서 리셋 직전 평가금액을 로그뿐 아니라 기존 snapshots 테이블에도 storage.add_snapshot()으로 한 번 더 기록해, 'N번째 리셋 구간의 최종 성과'를 구조화된 쿼리로 바로 집계할 수 있게 함 (risk 발견점 #4, 구체적 제안 #4, synthesizer Top3 #3)",
+        "role": "risk",
+        "decision": "applied",
+        "reason": "기존 snapshots 테이블을 재사용해 신규 테이블/스키마 마이그레이션이 불필요하고, 매매 판단 로직도 바꾸지 않음. storage.add_snapshot() 호출을 try/except로 격리해 기록 실패가 리셋 자체를 막지 않도록 했고, 강제로 예외를 주입해도 리셋이 정상 완료됨을 시뮬레이션으로 확인함. risk 리포트가 요청한 'reason/label 필드로 리셋 전/후 구분'은 snapshots 스키마 변경(마이그레이션)이 필요해 판단 기준 3번(운영 중단/데이터 변환 필요 제안 제외)에 해당하므로 이번 라운드에서는 제외하고, 대신 타임스탬프 순서로 리셋 전/후를 구분할 수 있음을 코드 주석에 남김. learner.recent_performance()가 이 스냅샷을 급격한 pnl 하락으로 오인해 전략 재조정에 영향을 줄 가능성을 검토했으나, learner.tune_strategy()가 현재 main_loop.py 어디에서도 호출되지 않는 standalone 상태임을 코드로 확인해 실거래 판단에는 영향 없음.",
+        "commit": "ed88540c8e4d05208ec8f97ac32caae8ea16fad4"
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "lstm_model.py의 FEATURE_COLS/build_features()에 기준코인(BTC) 교차자산 피처(ref_ret 등)를 추가해 좁은 자기참조 피처 구성을 개선 (lstm 발견점 #1, 구체적 제안)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "val_accuracy 개선 효과가 실제 학습/검증 데이터로만 확인 가능해 판단 기준 2번(코드 리뷰만으로 효과 검증 가능)을 만족하지 못한다. 또한 피처 셋 변경으로 N_FEATURES가 달라져 기존 저장된 {coin}_lstm.pt와 형상이 맞지 않게 되어 전 코인 전체 재학습이 강제된다는 점을 lstm 리포트 자신이 명시했고, 이는 과도기 성능 저하를 동반하는 운영 중단성 변경이라 판단 기준 3번에도 해당한다. 사람이 직접 전체 재학습 타이밍을 판단해야 한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "lstm_model.py의 train_model() 손실 계산에 시점 인덱스 기반 지수가중치(최근 구간에 더 큰 그라디언트)를 추가 (lstm 구체적 제안 #2)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "모델이 실제로 무엇을 예측하는지(=매매 신호의 근거)를 바꾸는 변경으로, decay 값이 적절한지는 val_accuracy_confident 추이 등 실제 학습 데이터를 몇 주기 관찰해야만 판단 가능하다고 lstm 리포트 스스로 명시했다. 판단 기준 2번을 만족하지 못해 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "portfolio.py에 STOP_LOSS_PCT_BY_COIN 같은 코인별 손절% 상수를 도입해 BTC/DOGE 등 변동성이 다른 코인에 공통 고정 손절%(8%)를 적용하는 구조를 개선 (risk 발견점 #1, 구체적 제안 #1, synthesizer Top3 언급)",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "손절 기준(STOP_LOSS_PCT)은 '돈이 어떻게 움직이는지'를 바꾸는 매매 핵심 판단이며, risk 리포트 스스로 '초기값은 최근 N일 1분봉 표준편차 비율 등 변동성 지표로 사람이 수동 설정'해야 한다고 명시해 실제 운영 데이터 없이는 코드 리뷰만으로 적정값을 검증할 수 없다(판단 기준 2번 불충족). synthesizer도 전략 분석가의 기간단축 제안과 충돌 가능성을 지적하며 먼저 검증이 필요하다고 봤다. 사람이 과거 변동성 데이터를 근거로 먼저 값을 정하고, 한두 코인(DOGE)으로 시험 적용해야 한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "strategies.py의 ma_cross_rsi/bollinger_rsi/macd_momentum/trend_follow 기간 파라미터(MA 9/26, RSI 14, BB 20/2.0, MACD 12/26/9, MA 50)를 1분봉에 맞게 축소 (strategy 발견점 #2, 구체적 제안 #1)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "진입/청산 임계값을 바꾸는 매매 핵심 판단이며, strategy 리포트 자신이 '실거래 반영 전 반드시 과거 데이터 백테스트로 승률/손익 검증'을 전제로 달았다. 2026-11-28_2318 회차에 동일 제안이 같은 사유로 이미 스킵되었고 이번 회차도 동일 결론을 유지한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "MACrossRSIStrategy/BollingerRSIStrategy에 거래량 기반 필터(평균 거래량 대비 비율이 임계치 미만이면 신호를 강제 HOLD) 추가 (strategy 발견점 #1, 구체적 제안 #2)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "진입 신호 발생 조건을 바꾸는 매매 핵심 판단이다. strategy 리포트가 스스로 임계치 설정에 따라 유효 신호까지 걸러질 위험을 지적했고 실제 손익 효과는 운영 데이터로만 확인 가능하다. 2026-11-28_2318 회차에 동일 사유로 이미 스킵된 제안과 같은 범주라 이번 회차도 보류한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "BollingerRSIStrategy에 밴드워킹 방지 로직(연속 밴드 터치 시 신호 억제, 또는 ADX 기반 평균회귀 비활성화) 추가 (strategy 발견점 #4, 구체적 제안 #3)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "평균회귀 전략의 진입 조건 자체를 바꾸는 매매 핵심 판단이다. strategy 리포트가 스스로 이 변경이 진입 빈도를 크게 줄일 수 있다고 인정했고 효과는 백테스트로만 검증 가능해 판단 기준 2번을 만족하지 못한다. 2026-11-28_2318 회차와 동일 사유로 이번 회차도 보류한다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-29_0018",
+        "proposal": "storage.py의 portfolios 합성키('<strategy>__reset'/'<strategy>__cumulative')를 (strategy, variant) 복합 PK로 전환 (storage 발견점 #3)",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "storage 리포트 자신이 '차기 스키마 개편 시로 보류'를 권고했고, 기존 데이터 마이그레이션이 필요해 판단 기준 3번(스키마 마이그레이션 제외)에 해당한다. 영향범위(trades/snapshots/slot_values 등 4개 테이블)가 이미 storage.py TODO에 정확히 문서화돼 있어 추가 조치 없이 기존 결론을 유지한다.",
+        "commit": null
     }
 ]
