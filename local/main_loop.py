@@ -977,6 +977,14 @@ def retrain_lstm() -> bool:
     _fetch_started = time.monotonic()
     history = data_fetcher.fetch_all_minute_history(days=HISTORY_DAYS_FOR_TRAIN, on_progress=_on_fetch_progress)
     log.info(f"LSTM 재학습: 데이터 수집 {len(history)}개 코인, {time.monotonic() - _fetch_started:.1f}초")
+    # history에서 완전히 빠진 코인(네트워크+캐시 수집 모두 실패)을 코인명까지
+    # 명시해서 남긴다. 그 전에는 "6개 중 5개" 식 숫자만 로그에 남아, 어떤
+    # 코인이 이번 재학습에서 조용히 빠졌는지 run.log만 보고는 바로 알 수 없고
+    # run_one_cycle()의 missing_coins 패턴과 달리 사람이 COINS와 직접 대조해야
+    # 했다 (analysis_team execution 리포트 2026-11-29_0418 발견점 #2).
+    missing = sorted(set(COINS) - set(history.keys()))
+    if missing:
+        log.warning(f"재학습: {missing} 코인은 이번 슬롯 데이터 수집 자체가 실패해 학습 대상에서 빠짐")
 
     _train_started = time.monotonic()
     for i, (coin, df) in enumerate(history.items(), start=1):
