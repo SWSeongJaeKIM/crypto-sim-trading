@@ -233,11 +233,21 @@ class BollingerRSIStrategy(Strategy):
         price = close.iloc[-1]
         curr_rsi = r.iloc[-1]
 
+        touches_lower = price <= lower.iloc[-1]
+        touches_upper = price >= upper.iloc[-1]
+        if touches_lower and touches_upper:
+            # 변동성이 0에 가까우면(거래 정체) upper≈mid≈lower가 되어 두 조건이
+            # 동시에 참일 수 있다. 기존 코드는 BUY 분기를 먼저 검사해 이 극단
+            # 상황에서 항상 BUY로 편향되어 있었다 — 밴드폭이 사실상 0인
+            # 평탄 구간은 애초에 "터치"가 의미 있는 신호가 아니므로 명시적으로
+            # HOLD 처리한다 (analysis_team strategy 리포트 2026-11-29_0517
+            # 발견점 #4, synthesizer Top3 #2).
+            return "HOLD"
         # 하단 밴드 터치 + RSI 과매도 => 반등 기대 매수
-        if price <= lower.iloc[-1] and curr_rsi < p["rsi_oversold"]:
+        if touches_lower and curr_rsi < p["rsi_oversold"]:
             return "BUY"
         # 상단 밴드 터치 + RSI 과매수 => 되돌림 기대 매도
-        if price >= upper.iloc[-1] and curr_rsi > p["rsi_overbought"]:
+        if touches_upper and curr_rsi > p["rsi_overbought"]:
             return "SELL"
         return "HOLD"
 
@@ -247,8 +257,15 @@ class BollingerRSIStrategy(Strategy):
         upper, mid, lower = bollinger(close, p["bb_period"], p["bb_std"])
         r = rsi(close, p["rsi_period"])
 
-        buy = (close <= lower) & (r < p["rsi_oversold"])
-        sell = (close >= upper) & (r > p["rsi_overbought"])
+        touches_lower = close <= lower
+        touches_upper = close >= upper
+        # signal()과 동일하게, 밴드폭이 거의 0이 되어 상/하단 터치가 동시에
+        # 참인 평탄 구간은 매수/매도 둘 다에서 제외해 벡터화 경로(백테스트)와
+        # 단건 경로(실시간 signal())의 동작을 일치시킨다 (analysis_team
+        # strategy 리포트 2026-11-29_0517 발견점 #4, synthesizer Top3 #2).
+        flat = touches_lower & touches_upper
+        buy = touches_lower & (r < p["rsi_oversold"]) & ~flat
+        sell = touches_upper & (r > p["rsi_overbought"]) & ~flat
 
         out = pd.Series("HOLD", index=df.index)
         out[buy] = "BUY"
