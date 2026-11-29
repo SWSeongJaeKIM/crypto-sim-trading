@@ -1091,6 +1091,65 @@ def run_one_cycle(conn) -> float | None:
     return _fetch_elapsed
 
 
+# retrain_lstm()이 코인별 학습을 순차 진행하는 동안(여러 코인이 같은 날
+# force_full로 겹치면 data_fetcher.py의 공유 rate limiter 때문에 최대 7~8분까지
+# 늘어날 수 있음) main()의 while 루프가 retrain_lstm() 호출 동안 멈춰 있어
+# run_one_cycle() 자체가 돌지 않고, 그 안의 손절/강제청산 체크도 그 구간
+# 내내 완전히 정지한다 — 포지션이 손절선을 크게 넘겨도 재학습이 끝날 때까지
+# 방치되는 구조적 안전장치 공백이었다 (analysis_team execution 리포트
+# 2026-11-29_1221 발견점 #1, synthesizer Top3 #1). 재학습 자체를 별도
+# 스레드로 분리하는 근본적 해법은 모델 파일을 신호 계산과 동시에 읽고/쓰는
+# 새로운 동시성 버그를 들일 위험이 있어(같은 리포트의 리스크/트레이드오프
+# 항목), 1차 대응으로는 코인 하나의 학습이 끝날 때마다 현재가만 가볍게
+# 재조회해(캔들 200개를 다시 받는 fetch_all_latest_candles가 아니라 ticker API
+# 하나만 호출하는 data_fetcher.fetch_all_latest_prices) 이미 열려 있는
+# 포지션의 손절/강제청산만 확인하는 축소판 체크를 끼워넣는다. 신호
+# 계산(BUY/SELL, 추가매수 등)은 전혀 하지 않으므로 매매 판단 로직 자체는
+# 건드리지 않고, 재학습 중에도 최소 코인 수만큼(최대 6회) 손절 체크 기회가
+# 생긴다. 이 함수 자체의 모든 예외(현재가 조회 실패, DB 연결 실패 등)는
+# 삼켜서 재학습 진행을 절대 막지 않는다.
+def _retrain_stop_loss_guard() -> None:
+    """재학습 코인별 학습 루프 중간에 호출하는 축소판 손절/강제청산 체크.
+    run_one_cycle()의 신호 계산/거래 집계 등은 전혀 하지 않고, 모든 전략x모드
+    포트폴리오에 대해 지금 들고 있는 포지션의 손절선 이탈 여부만 본다."""
+    try:
+        prices_krw = data_fetcher.fetch_all_latest_prices()
+    except Exception as e:
+        log.warning(f"[재학습 중 손절가드] 현재가 재조회 실패(무시하고 재학습 계속): {e}")
+        return
+    if not prices_krw:
+        return  # 전 코인 현재가 조회 실패 — data_fetcher가 이미 코인별로 로그를 남김
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        with storage.connect() as conn:
+            for strat_name in STRATEGY_NAMES:
+                for mode in PORTFOLIO_MODES:
+                    key = portfolio_key(strat_name, mode)
+                    try:
+                        doc = storage.get_portfolio(conn, key)
+                        if not doc:
+                            continue
+                        pf = Portfolio.from_doc(doc)
+                        triggered = False
+                        for coin, price in prices_krw.items():
+                            if coin not in pf.slots:
+                                continue
+                            stop_reason = pf.check_stop_loss_and_liquidation(coin, price)
+                            if stop_reason:
+                                triggered = True
+                                log.warning(f"[재학습 중 손절가드/{key}] {stop_reason}")
+                        if triggered:
+                            storage.set_portfolio(conn, key, pf.to_doc(), now)
+                            _trades = pf.new_trades_as_dicts()
+                            if _trades:
+                                storage.add_trades(conn, key, _trades)
+                    except Exception as e:
+                        log.exception(f"[재학습 중 손절가드/{key}] 처리 중 에러(이 포트폴리오만 "
+                                       f"건너뜀, 재학습 자체는 계속): {e}")
+    except Exception as e:
+        log.warning(f"[재학습 중 손절가드] DB 연결 실패(무시하고 재학습 계속): {e}")
+
+
 def retrain_lstm() -> bool:
     """LSTM 재학습 1회 실행.
 
@@ -1170,6 +1229,10 @@ def retrain_lstm() -> bool:
             }
         results.append(r)
         log.info(f"  {r}")
+        # 이 코인 학습이 막 끝난 시점에 전체 포트폴리오의 손절/강제청산만
+        # 가볍게 재확인한다 (위 _retrain_stop_loss_guard 설명 참고) — 재학습
+        # 나머지 코인 처리는 이 호출과 무관하게 계속된다.
+        _retrain_stop_loss_guard()
         # 학습할 때마다 누적 기록 (덮어쓰지 않음) — 대시보드에서 정확도 추이를 보기 위함
         # 이 코인 학습이 막 끝난 짧은 순간에만 connect해서 바로 commit+close.
         # add_model_training() 저장 자체에도 try/except를 둔다 — 코인별 학습(위
