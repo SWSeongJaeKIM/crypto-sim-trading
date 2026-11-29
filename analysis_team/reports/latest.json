@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-11-29_0318",
+  "generated_at": "2026-11-29_0418",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_execution.md",
-      "summary": "전반적으로 예외처리/로깅/타이밍 드리프트 대응이 이례적으로 촘촘하게 갖춰져 있음 — `retrain_lstm()` 성공 판정 직후의 메타 저장 한 곳만 보호가 빠져 있어 \"학습은 성공했는데 실패로 오인\"되는 경로가 남아 있음."
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_execution.md",
+      "summary": "두 파일 모두 이전 분석팀 라운드들을 거치며 예외처리/로깅이 상당히 성숙한 상태이며, 새로 찾은 실질적 문제는 `data_fetcher.fetch_minute_history()`의 \"부분 수집 허용\" 임계값 계산 로직 한 건이 핵심이다."
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_lstm.md",
-      "summary": "핵심 안전장치(파인튜닝 lr 조정, 확신구간 기준 롤백, 파인튠 체인 리셋)는 이미 잘 설계돼 있고, 가장 아쉬운 지점은 단일 코인 내부 지표에만 의존하는 피처 구성입니다."
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_lstm.md",
+      "summary": "핵심 안전장치(드롭아웃/weight_decay, confident-interval 기반 롤백, 파인튠 체인 추적)는 이미 잘 갖춰져 있고, 남은 가장 큰 개선 여지는 모델 구조가 아니라 **피처가 단일 코인의 가격/거래량 파생치뿐**이라는 점이다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_risk.md",
-      "summary": "전체적으로 리스크 구조는 이미 여러 차례 다듬어진 상태(코인별 자금 격리, first_entry 고정으로 물타기 방지, drawdown/Calmar 지표 보강)이며, 추가로 볼 만한 지점은 \"손절 직후 같은 사이클 내 즉시 재진입\"과 \"코인별 변동성 차이를 반영 못 하는 균일 손절선\" "
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_risk.md",
+      "summary": "자금 배분(균등 6분할), 숏 레버리지 대칭화, 손절 기준선(물타기 방지), 드로다운/수수료/코인별 손절빈도 관측 지표 등은 이미 과거 리뷰를 거쳐 잘 보완되어 있다. 다만 \"손절 직후 같은 사이클에 즉시 재매수\"를 막는 장치가 없어, 하락 추세에서 손절→재진입이 반복되며 손실이 누적될"
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_storage.md",
-      "summary": "스키마/인덱스/보관주기/동시성 처리가 이미 수차례의 리뷰를 거쳐 쿼리 패턴에 맞게 정교하게 맞춰져 있어, 억지로 문제를 찾기보다 \"현재 구조가 적절하다\"는 평가가 맞는 상태다. 남은 것은 운영 데이터로만 판단 가능한 모니터링 포인트 한두 가지뿐이다."
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_storage.md",
+      "summary": "storage.py는 이미 수십 차례의 리뷰 사이클을 거쳐 WAL/재시도/인덱스/보관주기(prune)/N+1 제거까지 매우 꼼꼼히 다듬어진 상태이며, 당장 급한 문제는 없다. 남은 것은 \"다음에 스키마를 바꿀 때\" 터질 수 있는 구조적 공백 한 가지와, 우선순위 낮은 관찰 한 가지다."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_strategy.md",
-      "summary": "핵심 파라미터가 일봉 기준값을 그대로 쓴다는 점은 코드 주석에 이미 정확히 인지·기록되어 있어 추가 지적이 불필요하지만, 전략 간 신호 상관관계와 거래량 미사용이라는 두 가지는 주석에도 없는 실질적 리스크다."
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_strategy.md",
+      "summary": "로직 자체의 버그는 없으나, \"거의 같은 추세추종 신호 3종 + 평균회귀 1종\" 구성과 \"거래량을 전혀 보지 않는 신뢰도 산출\"이 겹쳐 급등락 구간에서 과도한 베팅으로 이어질 수 있는 구조적 리스크가 있다."
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-11-29_0318",
-      "path": "analysis_team/reports/2026-11-29_0318_synthesizer.md",
-      "summary": "1. **retrain_lstm() 메타 저장 예외처리 추가 (실행/버그)** — main_loop.py 1071~1077행 근처 `storage.set_meta` 호출에 try/except가 빠져 있어, 학습은 성공했는데 메타 저장만 실패하면 전체 재학습이 \"실패\"로 오인되어 15분 "
+      "timestamp": "2026-11-29_0418",
+      "path": "analysis_team/reports/2026-11-29_0418_synthesizer.md",
+      "summary": "**1. 손절 직후 같은 사이클 재진입 차단 (risk 리포트)**"
     }
   }
 }
