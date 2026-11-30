@@ -251,6 +251,7 @@ PAGE = """
     <div class="sub" id="status">불러오는 중...</div>
     <div class="progress-bar"><span class="dot dot-idle" id="progress-dot"></span><span id="progress-text">상태 확인 중...</span></div>
     <div id="db-error-banner" style="display:none; background:#3a1f1f; color:#f87171; border:1px solid #7f1d1d; border-radius:8px; padding:8px 12px; font-size:12px; margin-bottom:10px;"></div>
+    <div id="near-cap-banner" style="display:none; background:#3a2f1f; color:#fbbf24; border:1px solid #92400e; border-radius:8px; padding:8px 12px; font-size:12px; margin-bottom:10px;"></div>
     <div id="lstm-status-line" style="color:#9aa0a6; font-size:12px; margin-bottom:16px;"></div>
 
     <h3>📅 7일 리셋 포트폴리오 <span style="color:#9aa0a6;font-weight:400;font-size:12px;">(7일마다 1000만원으로 초기화 — 최근 성과 비교용, 카드를 누르면 코인별 보유 현황이 펼쳐집니다)</span></h3>
@@ -503,6 +504,30 @@ function renderDbErrorBanner(err) {
   banner.innerText =
     `⚠ DB 저장 실패 (${when}) — ${err.context || ''}: ${err.error_type || ''} ${err.error || ''}`
     + ` · 매매 사이클 자체는 계속 진행 중이며, 다음 저장이 성공하면 이 경고는 자동으로 사라집니다.`;
+}
+
+// main_loop.py가 1시간마다 집계하는 "MAX_TRADE_FRACTION 근처 고확신 신호
+// 비율"이 기준치(near_cap_ratio warn=true)를 넘으면 보여준다. 값 자체를
+// 자동으로 바꾸지는 않으므로 어디까지나 "사람이 참고할 경보"이고, 다음
+// 집계 구간에서 비율이 기준치 아래로 내려가면(warn=false) 자동으로
+// 사라진다 (analysis_team risk 리포트 2026-11-29_1818 구체적 제안 #1,
+// synthesizer Top3 #3).
+function renderNearCapBanner(stats) {
+  const banner = document.getElementById('near-cap-banner');
+  if (!stats || !stats.warn) {
+    banner.style.display = 'none';
+    return;
+  }
+  const when = stats.updated_at ? new Date(stats.updated_at).toLocaleString() : '-';
+  const ratioPct = (stats.near_cap_ratio * 100).toFixed(1);
+  const thresholdPct = (stats.action_ratio_threshold * 100).toFixed(0);
+  const maxFracPct = stats.max_trade_fraction != null ? (stats.max_trade_fraction * 100).toFixed(0) : '?';
+  banner.style.display = 'block';
+  banner.innerText =
+    `⚠ 고확신 매매 비율 경보 (${when}) — 최근 ${stats.window_minutes}분간 `
+    + `BUY/SELL 신호 ${stats.total}건 중 ${stats.near_cap}건(${ratioPct}%)이 확신도 90% 이상(베팅 비율 `
+    + `MAX_TRADE_FRACTION=${maxFracPct}% 근처)으로, 기준치 ${thresholdPct}%를 초과했습니다`
+    + ` · MAX_TRADE_FRACTION 재검토가 필요한지 사람이 판단할 시점이며, 값은 자동으로 바뀌지 않습니다.`;
 }
 
 // "지금 쓰고 있는 LSTM 모델"이 코인별로 어떤 상태인지 한 줄 요약.
@@ -1580,6 +1605,7 @@ async function load() {
   lastProgress = d.progress || {};
   tickProgressDisplay();
   renderDbErrorBanner(d.last_db_error);
+  renderNearCapBanner(d.confidence_stats);
   renderLstmStatusLine(d.lstm_status);
 
   lastFullData = d;
@@ -1744,6 +1770,11 @@ def api_data():
         portfolios_raw = storage.get_all_portfolios(conn)
         meta = storage.get_meta(conn, "status") or {}
         progress = storage.get_meta(conn, "progress") or {}
+        # main_loop.py가 1시간마다 집계하는 "MAX_TRADE_FRACTION 근처 고확신
+        # 신호 비율" — 지금까지 run.log에만 남아 대시보드에서는 알 수 없었다
+        # (analysis_team risk 리포트 2026-11-29_1818 구체적 제안 #1,
+        # synthesizer Top3 #3). 순수 조회만 추가, 매매 판단에는 영향 없음.
+        confidence_stats = storage.get_meta(conn, "confidence_stats") or {}
         prices = meta.get("prices_krw", {})
 
         portfolios = []
@@ -1900,6 +1931,7 @@ def api_data():
                      "simultaneous_stops": simultaneous_stops,
                      "db_size_mb": db_size_mb,
                      "last_db_error": last_db_error,
+                     "confidence_stats": confidence_stats,
                      "lstm_status": lstm_status})
 
 

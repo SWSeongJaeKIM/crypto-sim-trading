@@ -1127,11 +1127,33 @@ def run_one_cycle(conn) -> float | None:
                      f"비율 {MAX_TRADE_FRACTION:.0%} 근처) {_near_cap}건 "
                      f"({_near_cap_ratio:.1%}) — 관측용 집계, MAX_TRADE_FRACTION 조정 여부는 "
                      f"이 분포를 보고 사람이 판단")
-            if _near_cap_ratio > _NEAR_CAP_ACTION_RATIO:
+            _near_cap_warn = _near_cap_ratio > _NEAR_CAP_ACTION_RATIO
+            if _near_cap_warn:
                 log.warning(f"[확신도 분포 관측] 최근 {_CONFIDENCE_STATS_LOG_INTERVAL_SEC // 60}분간 "
                             f"near_cap 비율 {_near_cap_ratio:.1%}이 기준치 {_NEAR_CAP_ACTION_RATIO:.0%}를 "
                             f"초과 — MAX_TRADE_FRACTION({MAX_TRADE_FRACTION:.0%}) 재검토 필요 "
                             f"(값 자체는 자동으로 바꾸지 않음, 사람 판단 필요)")
+            # 지금까지는 이 경보가 run.log에만 남아, 콘솔을 계속 보고 있지
+            # 않으면 "근접 90% 비율이 몇 주 연속 기준치를 넘는지" 사람이 놓치기
+            # 쉬웠다. DB 에러 배너와 같은 패턴으로 meta에 남겨 대시보드가 읽어
+            # 보여줄 수 있게 한다 — 베팅 비율 계산 등 매매 판단 로직은 전혀
+            # 건드리지 않는 순수 관측/노출용 추가다 (analysis_team risk 리포트
+            # 2026-11-29_1818 구체적 제안 #1, synthesizer Top3 #3).
+            try:
+                storage.set_meta(conn, "confidence_stats", {
+                    "window_minutes": _CONFIDENCE_STATS_LOG_INTERVAL_SEC // 60,
+                    "total": _total,
+                    "near_cap": _near_cap,
+                    "near_cap_ratio": _near_cap_ratio,
+                    "action_ratio_threshold": _NEAR_CAP_ACTION_RATIO,
+                    "max_trade_fraction": MAX_TRADE_FRACTION,
+                    "warn": _near_cap_warn,
+                    "updated_at": now,
+                })
+            except Exception as e:
+                # 이 메타 저장은 진단/노출용일 뿐이므로 실패해도 매매 사이클을
+                # 막지 않는다 — set_progress()와 동일한 원칙.
+                log.warning(f"confidence_stats 메타 저장 실패(무시하고 계속 진행): {e}")
         _confidence_stats["total"] = 0
         _confidence_stats["near_cap"] = 0
         _confidence_stats["last_logged"] = _now_mono_conf
