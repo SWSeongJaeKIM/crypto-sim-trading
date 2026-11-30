@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-11-30_1218",
+  "generated_at": "2026-11-30_1821",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_execution.md",
-      "summary": "main_loop.py/data_fetcher.py 모두 예외처리·페이지네이션·레이트리밋·사이클 타이밍·로깅 전 영역에서 이미 매우 높은 완성도를 갖추고 있으며, 새로 발견한 문제는 last_db_error.json 쓰기 방식의 작은 원자성 공백 1건뿐이다."
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_execution.md",
+      "summary": "두 파일 모두 이미 `analysis_team` 리뷰 이력을 통해 예외 격리, 레이트리밋 공유, 사이클 드리프트 보정, 쓰로틀 로깅까지 매우 꼼꼼히 다듬어져 있고 치명적 결함은 보이지 않으나, \"재학습 중 손절가드가 가장 위험한 구간을 못 덮는다\"는 구조적 공백 하나는 아직 남아 있다."
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_lstm.md",
-      "summary": "피처/모델 구조·정규화(dropout+weight_decay)·파인튠 체인 길이 기반 전체 재학습 리셋(main_loop.py의 FINETUNE_CHAIN_LENGTH_RESET_THRESHOLD=30)은 이미 과거 리포트들을 거쳐 잘 다듬어져 있고, 남은 가장 구체적인 개선 여지는 타"
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_lstm.md",
+      "summary": "피처/구조/파인튜닝 안전장치는 이미 여러 차례 리뷰를 거쳐 상당히 성숙한 상태이며, 남은 개선 여지는 \"단일 코인 내부 지표만 쓰는 피처 구성\"과 \"90일 파인튠 윈도우에 최신성 가중치가 없는 점\" 두 가지로 좁혀진다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_risk.md",
-      "summary": "TRADE_FRACTION/균등배분/손절선 밀림 등 핵심 리스크는 이미 여러 차례 분석을 거쳐 구조적으로 잘 제어돼 있고, 가장 눈에 띄는 남은 공백은 \"손절 전 손실 중 포지션에 대한 반복 매수\"가 로직상 여전히 가능한데 이를 관측할 지표가 없다는 점이다."
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_risk.md",
+      "summary": "구조적으로는 이미 상당히 성숙한 리스크 설계(코인별 격리 자금, 최초진입가 기준 손절, 낙폭/수수료 지표, 관측 카운터 다수)를 갖추고 있고, 남은 리스크는 대부분 \"코드로 막을지 사람이 판단할지\"를 의도적으로 보류해둔 지점들이다."
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_storage.md",
-      "summary": "`storage.py`는 이번 회차에도 스키마/인덱스, append-only 테이블 보관주기(prune), 동시성(WAL+재시도+consistent_read), portfolios 키 설계 모두 이전 수십 차례 리뷰를 거쳐 안정된 상태를 유지하고 있고, 긴급히 고쳐야 할 새 결함은 발견"
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_storage.md",
+      "summary": "스키마/인덱스/보관주기/동시성 처리는 이미 여러 차례 리뷰를 거쳐 성숙한 상태이며, 남은 가장 구체적인 리스크는 main_loop 사이클 전체가 하나의 쓰기 트랜잭션 안에서 모델 추론까지 끝내는 구조라 재시도 예산을 넘길 가능성이 있다는 점이다."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_strategy.md",
-      "summary": "4개 조건식의 진입/청산 로직 자체는 논리적으로 타당하고 극단 구간(RSI 0/100 처리, 밴드 평탄구간 HOLD 처리 등) 버그는 이전 리뷰에서 이미 수정되어 있으나, 파라미터가 일봉 기준 값 그대로인 점(기존 발견, 미해결)과 전략 간 잠재적 상관관계, 거래량 미사용은 여전히 남아"
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_strategy.md",
+      "summary": "전략들의 핵심 로직(크로스오버, 밴드, RSI 게이트)은 이미 여러 차례 리뷰를 거쳐 정돈돼 있지만, `ma_cross_rsi`의 RSI 매도 게이트가 급락장에서 구조적으로 거의 작동하지 않을 수 있는 점과, 파라미터가 일봉 기준값 그대로이며 전략 간 상관관계가 높다는 점(코드 내 주석"
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-11-30_1218",
-      "path": "analysis_team/reports/2026-11-30_1218_synthesizer.md",
-      "summary": "1. **(execution) `_record_db_error()` 원자적 쓰기로 교체** — `_touch_heartbeat()`와 동일한 임시파일+`replace()` 패턴 적용. 영향 범위가 함수 1개, 매매 로직과 무관, 효과(진단용 크래시 안전성) 대비 구현 난이도가 사실상 최"
+      "timestamp": "2026-11-30_1821",
+      "path": "analysis_team/reports/2026-11-30_1821_synthesizer.md",
+      "summary": "**1) 재학습 손절가드를 90일 데이터 수집 단계까지 확장 (execution 제안, main_loop.py)**"
     }
   }
 }
