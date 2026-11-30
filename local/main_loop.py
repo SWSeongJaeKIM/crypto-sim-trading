@@ -355,9 +355,17 @@ DB_ERROR_PATH = Path(__file__).parent / "last_db_error.json"
 
 def _record_db_error(context: str, exc: Exception) -> None:
     """DB 저장 실패를 last_db_error.json에 기록 (대시보드가 읽어서 표시).
-    이 함수 자체의 실패는 절대 매매 사이클을 막아서는 안 되므로 전부 삼킨다."""
+    이 함수 자체의 실패는 절대 매매 사이클을 막아서는 안 되므로 전부 삼킨다.
+
+    _touch_heartbeat()와 동일하게 임시파일에 쓰고 replace()로 교체한다(직접
+    write_text가 아님) — 대시보드가 이 파일을 읽는 바로 그 순간 프로세스가
+    죽으면(OOM kill, 강제종료 등) 직접 쓰기는 파일이 반쯤 쓰인 JSON으로 남을
+    수 있어 대시보드가 파싱 에러를 낼 수 있었다 (analysis_team execution
+    리포트 2026-11-30_1218 발견점 #1). 같은 파일시스템 안에서의 rename은
+    원자적이라 이 경로로는 반쯤 쓰인 내용이 보이지 않는다."""
     try:
-        DB_ERROR_PATH.write_text(
+        tmp_path = DB_ERROR_PATH.with_name(f"{DB_ERROR_PATH.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(
             json.dumps(
                 {
                     "context": context,
@@ -369,6 +377,7 @@ def _record_db_error(context: str, exc: Exception) -> None:
             ),
             encoding="utf-8",
         )
+        tmp_path.replace(DB_ERROR_PATH)
     except OSError:
         pass
 
