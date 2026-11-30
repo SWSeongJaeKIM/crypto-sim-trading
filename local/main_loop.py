@@ -97,6 +97,18 @@ CYCLE_ELAPSED_WARN_THRESHOLD_SEC = 30
 # 한다 (analysis_team execution 리포트 2026-11-22_2318 발견점 #1, synthesizer
 # Top3 #2).
 PRUNE_ELAPSED_WARN_THRESHOLD_SEC = 30
+# trades는 1차 원장이라 prune 대상이 아니라 영구 누적되고, trades_row_count()
+# 값 자체는 2026-11-29_1818 회차부터 일일 prune 로그에 이미 함께 찍히고 있었다
+# (아래 "trading.db 크기" 로그). 다만 그건 사람이 매번 로그를 보고 수동으로
+# "이제 아카이빙할 때가 됐나"를 판단해야 하는 수준이라, PRUNE_ELAPSED_WARN_
+# THRESHOLD_SEC과 같은 패턴으로 임계치 초과 시 경고 로그를 남겨 그 판단
+# 시점을 사람이 놓치지 않게 한다 — 삭제/아카이빙 자체는 여전히 하지 않는
+# 순수 관측 코드다. 임계값(100만 건)은 특정 운영 데이터 기반이 아니라 "이
+# 정도면 한 번쯤 사람이 들여다볼 만하다"는 보수적인 자리값이며, 실제 적정
+# 임계값은 운영 데이터(일일 체결 빈도)를 봐야 정할 수 있다는 리포트의 지적대로
+# 추후 운영 로그를 보고 조정 가능하다 (analysis_team storage 리포트
+# 2026-11-30_0020 발견점 #1, synthesizer Top3 #1).
+TRADES_ROW_COUNT_WARN_THRESHOLD = 1_000_000
 # "영구 이어학습(finetune=True 기본값)" 구조에서는 전체 재학습(finetune=False)이
 # 자동으로 트리거되지 않아, 연속 파인튠이 계속 누적되면 가중치가 특정 구간
 # 패턴에 고착될 위험이 있다 — lstm_model.py가 이미 meta.json에
@@ -1607,6 +1619,17 @@ def main():
                          f"prune으로 지워진 공간이 freelist로 회수된 것), "
                          f"trades_row_count={_trades_row_count} (1차 원장, prune 대상 아님 — "
                          f"행 수 증가 추세로 향후 아카이빙 필요 여부 판단용)")
+                # trades_row_count는 위에서 매일 로그로만 남아, 사람이 run.log를
+                # 직접 뒤져봐야만 아카이빙 시점을 알 수 있었다. PRUNE_ELAPSED_WARN_
+                # THRESHOLD_SEC과 동일한 패턴으로 임계치 초과 시에만 경고 로그를
+                # 남긴다 — trades는 여전히 지우지 않고(1차 원장), 사람이 판단할
+                # 시점이 됐다는 신호만 보낸다 (analysis_team storage 리포트
+                # 2026-11-30_0020 발견점 #1, synthesizer Top3 #1).
+                if _trades_row_count > TRADES_ROW_COUNT_WARN_THRESHOLD:
+                    log.warning(f"trades 테이블 행 수가 {_trades_row_count}건으로 임계값 "
+                                f"{TRADES_ROW_COUNT_WARN_THRESHOLD}건을 초과함 — trades는 1차 원장이라 "
+                                f"자동 삭제 대상이 아니므로, 아카이빙 등 별도 조치가 필요한지 사람이 "
+                                f"판단할 시점")
                 # 60초 주기 드리프트 경고(CYCLE_ELAPSED_WARN_THRESHOLD_SEC)는 prune 사이클을
                 # 의도적으로 제외하므로, prune 자체가 느려지는 상황은 별도 경고로 남긴다.
                 if _prune_elapsed > PRUNE_ELAPSED_WARN_THRESHOLD_SEC:
