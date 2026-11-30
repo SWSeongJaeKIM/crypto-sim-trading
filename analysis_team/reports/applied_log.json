@@ -4502,5 +4502,109 @@
         "decision": "skipped",
         "reason": "실제 신호 상관계수 자체가 코드만으로는 확정 불가하고 운영 데이터(trading.db 신호 기록)로 확인해야 하는 부분이라고 리포트가 명시. 윈도우를 바꾸면 learner.py가 학습해 온 파라미터 히스토리/성과 통계와 단절되어 재학습이 필요하며, bollinger_rsi와의 반대 신호가 오히려 포트폴리오 다양성 효과일 수도 있어 '상관관계가 문제'라는 전제 자체를 실제 운영 데이터로 먼저 확인해야 함.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "retrain_lstm()의 fetch_all_minute_history() 90일 데이터 수집 단계(최대 7~8분)에 _retrain_stop_loss_guard()가 전혀 호출되지 않아, 재학습 중 가장 길게 포지션이 방치되는 구간이 보호 대상에서 빠져 있는 문제",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "순수 안전장치(손절/강제청산 체크) 커버리지 확장이며 매매 판단(신호 계산) 로직은 전혀 건드리지 않는다. on_progress 콜백에 최소 120초 간격 쓰로틀을 둬 synthesizer가 지적한 '가드 호출은 가볍게 유지' 트레이드오프를 지켰고, 콜백 직렬화(print_lock)로 동시성도 안전함을 코드로 확인. 구현 난이도가 낮고 효과(공백 구간이 메워지는지)가 코드 리뷰만으로 검증 가능해 판단 기준을 모두 만족.",
+        "commit": "d378c78"
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "사이클/재학습 DB 쓰기 잠금 보유시간을 로그로만 먼저 계측 (storage + execution 제안 통합) — 평상시 사이클 _elapsed가 CYCLE_ELAPSED_WARN_THRESHOLD_SEC(30초)를 넘기기 전까지는 run.log에 전혀 남지 않아 드리프트를 사전에 관찰할 수 없는 문제",
+        "role": "synthesizer(execution+storage)",
+        "decision": "applied",
+        "reason": "코드 재설계(storage의 계산/저장 단계 분리) 없이 순수 관측용 로깅만 추가한 저위험 대안을 synthesizer가 최우선으로 제안했고, 기존 _confidence_stats와 동일한 패턴이라 검증 가능. storage.py의 트랜잭션 구조를 실제로 쪼개는 더 큰 리팩터링(회귀 위험 높음, 부분 커밋 격리 로직 재설계 필요)은 이번에는 적용하지 않고 계측 결과를 먼저 쌓기로 함 — 아래 storage 트랜잭션 분리 항목 참고.",
+        "commit": "597e418"
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "data_fetcher.py _http_get_json()의 429 Retry-After 상한(5초)이 시간 제약이 거의 없는 fetch_all_minute_history/fetch_minute_history(90일 수집, 하루 10회) 경로에도 동일 적용돼 불필요한 추가 429를 유발할 수 있는 문제",
+        "role": "execution",
+        "decision": "applied",
+        "reason": "함수 시그니처에 기본값 있는 선택적 파라미터(max_retry_after_sec)만 추가하고 호출부 한 곳(fetch_minute_history)만 분기한 작은 변경. 60초 사이클 경로(fetch_latest_minute_candles)와 재학습 손절가드 경로(fetch_all_latest_prices)는 기존 기본값(5초) 그대로 유지해 기존 동작을 바꾸지 않음을 코드로 확인. 효과(Upbit의 Retry-After를 더 존중하게 됨)가 코드 리뷰만으로 검증 가능.",
+        "commit": "29c681a"
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "README 등 외부 문서에 'TRADE_FRACTION' 관련 설명이 실제 코드와 어긋나면 동기화할 것 — local/README.md가 MIN_TRADE_FRACTION을 20%로 설명하고 있으나 실제 main_loop.py 값은 0.1(10%)",
+        "role": "risk",
+        "decision": "applied",
+        "reason": "코드 동작과 무관한 순수 문서 오타 수정이며, main_loop.py의 실제 상수값(0.1)과 직접 대조해 정확성을 확인했다. 위험 없음.",
+        "commit": "5abd0e1"
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "main_loop.py run_one_cycle()을 '신호/추론 계산(DB 쓰기 없음)'과 '결과 저장(순수 INSERT/UPDATE만)' 두 단계로 분리해 DB 쓰기 잠금 보유시간을 추론 시간이 아닌 순수 DB I/O 시간으로 줄이는 리팩터링",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '전략 하나 실패 시 그 전략만 스킵'하는 현재의 부분 커밋 격리 로직을 다시 설계해야 하고 회귀 위험(특정 전략의 쓰기 누락 등)이 있다고 명시. 실제로 락 보유 시간이 재시도 예산(약 50~60초)에 근접하는 수준인지도 사용자 PC의 실제 운영 데이터(코인 수, 추론 소요시간 분포)를 봐야 판단 가능 — synthesizer가 제안한 대로 이번 회차에는 계측(위 사이클 소요시간 로깅 적용)만 먼저 하고, 리팩터링 여부는 그 로그 수치를 보고 다음에 사람이 판단.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "portfolios 합성키(\"<전략>__reset\"/\"<전략>__cumulative\")를 복합 PK로 전환",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "리포트 자체가 '지금 당장 바꿀 필요는 없다'고 결론. make_portfolio_key/parse_portfolio_key로 이미 생성·검증·역파싱이 한 곳에 모여 있고 오타는 ValueError로 막혀 있어 당장의 구조적 결함이 아님. 영향 범위(4개 테이블)가 커 변경 필요성이 생기면 별도로 재검토.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "MACrossRSIStrategy의 SELL 조건(dead_cross and curr_rsi > rsi_sell_min)에 단기/장기 MA 괴리가 급격히 벌어지면 RSI 게이트를 우회하는 비상 청산 경로(emergency_exit_gap_pct) 추가",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "매매 판단(청산 조건)을 바꾸는 핵심 전략 변경. 리포트 스스로 비상 청산 경로가 원래 막으려던 '과매도 패닉셀'을 다시 섞이게 해 휩소/수수료 증가로 이어질 수 있다고 명시했고, 실제 발생 빈도와 효과는 체결 로그 등 실제 운영 데이터를 봐야 확정 가능 하다고 리포트가 직접 밝힘. 판단 기준(핵심 매매 로직은 운영 데이터로 검증 가능할 때만 반영)에 따라 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "4개 전략(ma_cross_rsi/bollinger_rsi/macd_momentum/trend_follow)의 파라미터가 1분봉이 아닌 일봉 교과서 기본값 그대로라 learner.py 탐색 그리드를 더 짧은 범위로 넓혀 1분봉에 맞는 윈도우를 탐색하도록 유도",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "파라미터 탐색 범위 변경은 거래 빈도/민감도에 직접 영향을 주는 핵심 매매 판단 변경이며, 리포트가 '효과는 반드시 백테스트로 먼저 확인해야 한다'고 명시. 실제 운영 데이터 없이는 노이즈 민감도 증가로 인한 수수료 증가 위험을 코드 리뷰만으로 판단할 수 없어 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "ma_cross_rsi(long_window=26)와 macd_momentum(slow=26)의 공유 기간을 다르게 벌려 (예: 20 또는 34) 두 전략 간 신호 상관관계를 의도적으로 낮춤",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "실제 신호 상관계수는 코드만으로 확정할 수 없고 운영 데이터(trading.db 신호 기록)로 확인해야 한다고 리포트가 명시. 또한 learner.py가 학습해 온 파라미터 히스토리/성과 통계와 단절돼 재학습이 필요한 변경이라 기존 동작을 깨뜨릴 위험도 있음 — 2026-11-30_1218 회차에서 동일한 이유로 이미 한 차례 보류된 바 있어 판단을 유지.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "lstm_model.py FEATURE_COLS에 BTC 1분 수익률(btc_ret) 등 코인 간 상관관계 피처를 추가 (build_features(df, ref_close=None) 확장)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "N_FEATURES가 바뀌어 기존 저장된 .pt 체크포인트와 shape mismatch가 발생, 전 코인 모델을 처음부터(finetune=False) 재학습해야 하고 그 사이 추론 공백/구버전 신호 전환 절차가 필요함을 리포트가 직접 밝힘. 실제 효과(정확도 개선 여부)는 재학습 결과(운영 데이터)를 봐야 판단 가능 — 2026-11-30_1218 회차와 동일한 사유로 재보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "LSTM 90일 파인튠 윈도우에 최신성 가중치(weight = exp(-age_days/decay))를 추가해 최근 샘플에 더 큰 손실 가중치 부여",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "decay 계수를 잘못 잡으면 특정 급변 구간에 과적합돼 오히려 불안정해질 수 있고, 적정 decay 값 자체를 며칠간 val_accuracy_confident 추이를 관찰하며 튜닝해야 한다고 리포트가 명시 — 학습 품질에 직접 영향을 주는 변경이라 실제 재학습 결과 없이는 효과를 코드 리뷰만으로 검증할 수 없어 보류.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "NEUTRAL_BAND(±0.05%) 필터로 인한 학습/추론 분포 불일치 — 저변동 구간 추론 성능에 미치는 영향 조사",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '코드만으로는 가설 수준'이며 시간대별 적중률 등 실제 운영 데이터를 봐야 판단 가능하다고 명시. 구체적인 코드 변경 제안도 없어 관측 대상으로만 남김.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1821",
+        "proposal": "_losing_addon_buy_counts(손실 중 추가매수 관측 카운터)가 쌓이면 apply_buy_signal 호출 직전 '이미 손실 중이면 fraction을 절반으로 감쇄'하는 소프트가드 도입 검토",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '지금 당장 코드를 바꾸라는 뜻이 아니고, 관측 데이터가 쌓인 뒤의 다음 단계로 제안'이라고 명시 — 아직 반영 대상이 아니며 의도적 분할매수(DCA) 전략과 구분이 안 돼 정상 로직을 오작동시킬 위험도 리포트에 언급됨. 카운터 관측을 계속하며 데이터가 더 쌓인 뒤 사람이 판단.",
+        "commit": null
     }
 ]
