@@ -301,6 +301,20 @@ _stop_loss_dist_stats = {"last_logged": None}
 # 코인별 배분 또는 STOP_LOSS_PCT 차등화 여부를 직접 재검토할 것 (analysis_team
 # risk 리포트 2026-11-29_1818 발견점 #2, 구체적 제안 #2, synthesizer 참고).
 
+# 손절 기준선(first_entry_price_krw) 자체는 이미 "최초 진입가 고정"으로
+# 물타기형 밀림을 막았지만(위 apply_sell_signal 관련 설명), BUY 신호가
+# 반복될 때 "이미 미실현 손실 중인 포지션에 추가매수(물타기)"가 로직상 계속
+# 가능하다는 점은 막지 않았다 — 의도적 분할매수(DCA)와 구분이 안 돼 하드
+# 가드를 넣을지 말지는 보류 중이지만, 그 판단 근거가 될 관측 지표 자체가
+# 없었다. buy()/apply_buy_signal()의 매매 판단 로직은 전혀 건드리지 않고,
+# "얼마나 자주 발생하는지"만 전략/코인별로 세어 1시간마다 run.log + meta로
+# 노출한다 — 숫자가 쌓이면 하드 가드 도입 여부를 사람이 판단할 수 있다
+# (analysis_team risk 리포트 2026-11-30_1218 발견점 #1, 구체적 제안,
+# synthesizer Top3 #2).
+_LOSING_ADDON_BUY_LOG_INTERVAL_SEC = 3600
+_losing_addon_buy_counts: dict[tuple[str, str], int] = {}
+_losing_addon_buy_stats = {"last_logged": None}
+
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
 # 플래그. _handle_sigint가 항상 "이번 사이클 끝나면 정지합니다"라고 출력하면,
@@ -989,6 +1003,20 @@ def run_one_cycle(conn) -> float | None:
                     price = prices_krw[coin]
                     fraction = confidence_to_trade_fraction(confidence)
                     if signal_ == "BUY":
+                        # apply_buy_signal() 호출 전에 "이미 롱이고(qty>0),
+                        # 최초 진입가보다 낮은 가격(미실현 손실 중)"인지만
+                        # 확인한다 — buy()/apply_buy_signal() 자체는 건드리지
+                        # 않는 순수 관측. 숏 정리 후 신규 롱 진입(위
+                        # apply_buy_signal 설명 참고)은 "추가매수"가 아니므로
+                        # slot.qty > 0(이미 롱 보유 중)인 경우만 집계한다.
+                        _addon_slot = pf.slots[coin]
+                        if (_addon_slot.qty > 0
+                                and _addon_slot.first_entry_price_krw > 0
+                                and price < _addon_slot.first_entry_price_krw):
+                            _addon_key = (strat_name, coin)
+                            _losing_addon_buy_counts[_addon_key] = (
+                                _losing_addon_buy_counts.get(_addon_key, 0) + 1
+                            )
                         pf.apply_buy_signal(coin, price, fraction,
                                              reason=f"{strat_name} BUY (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
                     elif signal_ == "SELL":
@@ -1190,6 +1218,43 @@ def run_one_cycle(conn) -> float | None:
             log.info(f"[코인별 손절 분포 관측] 최근 90일 {_sl_breakdown} — 관측용 집계, "
                      f"코인별 손절선/배분 조정 여부는 이 분포를 보고 사람이 판단")
         _stop_loss_dist_stats["last_logged"] = _now_mono_conf
+
+    # 이미 미실현 손실 중인 포지션에 BUY 신호로 추가매수(물타기)가 얼마나
+    # 자주 발생하는지를 1시간마다 run.log + meta로 남기고 집계를 리셋한다
+    # — buy()/apply_buy_signal() 자체는 건드리지 않는 순수 관측이다
+    # (analysis_team risk 리포트 2026-11-30_1218 발견점 #1, 구체적 제안,
+    # synthesizer Top3 #2).
+    _last_logged_addon = _losing_addon_buy_stats["last_logged"]
+    if _last_logged_addon is None:
+        _losing_addon_buy_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_addon) >= _LOSING_ADDON_BUY_LOG_INTERVAL_SEC:
+        if _losing_addon_buy_counts:
+            _addon_breakdown = ", ".join(
+                f"{_s}/{_c}:{_n}건"
+                for (_s, _c), _n in sorted(_losing_addon_buy_counts.items())
+            )
+            _addon_total = sum(_losing_addon_buy_counts.values())
+            log.info(f"[손실 중 추가매수 관측] 최근 "
+                     f"{_LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60}분간 "
+                     f"최초 진입가보다 낮은 가격에서 추가매수(BUY) 적용 "
+                     f"{_addon_total}건 (전략/코인별: {_addon_breakdown}) — 관측용 집계, "
+                     f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
+            try:
+                storage.set_meta(conn, "losing_addon_buy_stats", {
+                    "window_minutes": _LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60,
+                    "total": _addon_total,
+                    "by_strategy_coin": {
+                        f"{_s}/{_c}": _n
+                        for (_s, _c), _n in _losing_addon_buy_counts.items()
+                    },
+                    "updated_at": now,
+                })
+            except Exception as e:
+                # 이 메타 저장도 진단/노출용일 뿐이므로 실패해도 매매 사이클을
+                # 막지 않는다 — set_progress()와 동일한 원칙.
+                log.warning(f"losing_addon_buy_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        _losing_addon_buy_counts.clear()
+        _losing_addon_buy_stats["last_logged"] = _now_mono_conf
 
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
     # 되돌린다 — 그동안은 다음 사이클 시작(위 379행 "collecting")까지 약 55초+
