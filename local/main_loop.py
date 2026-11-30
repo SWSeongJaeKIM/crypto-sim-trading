@@ -267,6 +267,18 @@ _CONFIDENCE_STATS_LOG_INTERVAL_SEC = 3600
 # synthesizer Top3 #2).
 _NEAR_CAP_ACTION_RATIO = 0.3
 
+# CYCLE_ELAPSED_WARN_THRESHOLD_SEC(30초) 경고는 임계치를 "넘긴" 사이클만
+# 남기므로, 그 전까지 평상시 사이클이 5초->15초->25초처럼 서서히 느려지는
+# 드리프트 추세는 경고가 뜨기 전까지 run.log 어디에도 수치가 남지 않아 사전
+# 관찰이 불가능했다 (analysis_team execution 리포트 2026-11-30_1821 발견점
+# #2, synthesizer Top3 #2). 매 사이클(1분)마다 무조건 찍으면 로그가 금방
+# 폭주하므로, 재학습/정리가 섞이지 않은 평상시 사이클의 _elapsed만 모아
+# 평균/최대값을 10분마다 한 번씩 info 로그로 요약한다 — 매매 판단/타이밍
+# 로직은 전혀 건드리지 않는 순수 관측용 집계다(_confidence_stats와 동일한
+# 패턴).
+_cycle_elapsed_stats = {"count": 0, "sum": 0.0, "max": 0.0, "last_logged": None}
+CYCLE_ELAPSED_STATS_LOG_INTERVAL_SEC = 600
+
 # portfolio.py는 코인당 자본을 균등 분배(1/6)하지만, 가격 변동에 따라 특정
 # 코인의 평가금액이 한쪽으로 쏠릴 수 있다. 지금까지는 slot_values_krw()가
 # DB(slot_values 테이블)에 저장만 되고 임계치 경고는 없어, 쏠림이 심해져도
@@ -1844,6 +1856,27 @@ def main():
                            if _fetch_elapsed_this_cycle is not None else "")
             log.warning(f"사이클 처리에 {_elapsed:.1f}초 소요(60초 중){_fetch_info} — "
                         f"{CYCLE_ELAPSED_WARN_THRESHOLD_SEC}초 임계치 초과, 60초 주기에 근접")
+        # 경고 임계치를 넘기기 전까지는 _elapsed가 로그에 전혀 남지 않는 공백을
+        # 메운다 (_cycle_elapsed_stats 선언부 설명 참고). 위 경고와 동일하게
+        # 재학습/정리가 섞인 사이클은 집계에서 제외해 "평상시" 기준을 유지한다.
+        if not _retrain_attempted_this_iteration and not _prune_attempted_this_iteration:
+            _cycle_elapsed_stats["count"] += 1
+            _cycle_elapsed_stats["sum"] += _elapsed
+            _cycle_elapsed_stats["max"] = max(_cycle_elapsed_stats["max"], _elapsed)
+            _now_mono_cycle = time.monotonic()
+            _last_logged_cycle = _cycle_elapsed_stats["last_logged"]
+            if _last_logged_cycle is None:
+                _cycle_elapsed_stats["last_logged"] = _now_mono_cycle
+            elif (_now_mono_cycle - _last_logged_cycle) >= CYCLE_ELAPSED_STATS_LOG_INTERVAL_SEC:
+                _avg_elapsed = _cycle_elapsed_stats["sum"] / _cycle_elapsed_stats["count"]
+                log.info(f"[사이클 소요시간 관측] 최근 {CYCLE_ELAPSED_STATS_LOG_INTERVAL_SEC // 60}분간 "
+                         f"평상시 사이클 {_cycle_elapsed_stats['count']}회 — 평균 {_avg_elapsed:.1f}초, "
+                         f"최대 {_cycle_elapsed_stats['max']:.1f}초 (60초 중, 경고 임계치 "
+                         f"{CYCLE_ELAPSED_WARN_THRESHOLD_SEC}초)")
+                _cycle_elapsed_stats["count"] = 0
+                _cycle_elapsed_stats["sum"] = 0.0
+                _cycle_elapsed_stats["max"] = 0.0
+                _cycle_elapsed_stats["last_logged"] = _now_mono_cycle
         _sleep_remaining = max(0.0, CYCLE_INTERVAL_SEC - _elapsed)
         _slept = 0.0
         while _slept < _sleep_remaining:
