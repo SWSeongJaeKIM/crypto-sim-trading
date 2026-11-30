@@ -846,49 +846,50 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
 
 
 def fetch_all_latest_prices(timeout: int = 10, retries: int = 3) -> dict[str, float]:
-    """6대 코인의 현재가(ticker API 1회 호출/코인)를 받아온다.
+    """6대 코인의 현재가를 Upbit ticker API 배치 호출(마켓 콤마구분 1회)로 받아온다.
 
-    기존에는 fetch_all_latest_candles()와 달리 스레드 병렬화도, timeout/retries
-    오버라이드도 없이 `for coin in COINS:` 순차 루프로 _http_get_json() 기본값
-    (timeout=10, retries=3)을 그대로 썼다. 이 함수의 유일한 호출부인
-    _retrain_stop_loss_guard()(main_loop.py)는 재학습 중 손절/강제청산만 보조로
-    재확인하는 용도라, Upbit 응답이 느려지는 상황(=손절 체크가 가장 필요한
-    상황)에서 코인당 최악 수십 초가 6개 순차로 누적되면 오히려 "재학습 중에도
-    손절 체크 기회를 주자"는 원래 의도와 반대로 그 구간을 더 늘릴 수 있었다
-    (analysis_team execution 리포트 2026-11-29_1818 발견점 #1, synthesizer
-    Top3 #1). ticker API는 호출 1회뿐이라 레이트리미터 없이 동시 호출해도
-    Upbit 부담이 미미해, fetch_all_latest_candles()와 같은 ThreadPoolExecutor
-    병렬화 패턴을 적용하고, 호출부에서 더 짧은 timeout/retries를 줄 수 있도록
-    파라미터를 노출한다. 코인 1개 실패가 나머지를 막지 않는 기존 동작은
-    그대로 유지한다.
+    기존에는 ThreadPoolExecutor로 코인마다 개별 `/v1/ticker?markets=<한 마켓>`
+    요청을 보냈다. 이 함수의 유일한 호출부인 _retrain_stop_loss_guard()
+    (main_loop.py)가 코인 학습 1건이 끝날 때마다 호출되므로(최대 6회/슬롯 ×
+    하루 최대 10슬롯), 하루 최대 360회 요청이 발생해 Upbit 429(레이트리밋)
+    노출 확률을 불필요하게 늘리고 있었다. Upbit ticker API는
+    `markets=KRW-BTC,KRW-ETH,...`처럼 콤마로 구분한 다중 마켓을 한 번에
+    지원하므로, 6개 코인을 한 번의 HTTP 요청으로 묶어 하루 최대 60회까지
+    줄인다 (analysis_team execution 리포트 2026-11-30_0618 발견점 #2,
+    구체적 제안 #2, synthesizer Top3 #2).
+
+    배치 호출 자체가 실패하면(네트워크 장애 등) 기존과 마찬가지로 6코인
+    전체가 영향을 받아 빈 dict를 반환한다 — 이는 개별 호출 방식에서도
+    "네트워크 전체 장애" 상황이면 동일했다. 새로 생기는 실패 유형은 "응답은
+    왔는데 일부 마켓만 누락/손상된 부분 응답"인데, 이는 응답 리스트를
+    항목별로 파싱해 그 항목만 건너뛰는 방식으로 기존의 "코인 1개 실패가
+    나머지를 막지 않는다"는 방어 원칙을 파싱 단계에서 그대로 유지한다.
     """
+    reverse_markets = {market: coin for coin, market in UPBIT_MARKETS.items()}
+    markets_param = ",".join(UPBIT_MARKETS[coin] for coin in COINS)
+    url = f"{UPBIT_BASE}/v1/ticker?markets={markets_param}"
+
+    try:
+        data = _http_get_json(url, timeout=timeout, retries=retries)
+    except Exception as e:
+        # 배치 호출 자체(네트워크/HTTP 재시도 소진)가 실패하면 기존 "전체
+        # 장애" 상황과 동일하게 빈 dict를 반환한다. 코인별 (coin, 예외타입)
+        # 쓰로틀 키 대신 이 함수 전체를 나타내는 고정 키를 쓴다 — 이제는
+        # 코인별로 독립적으로 실패하지 않기 때문이다.
+        _log_fetch_exception("[WARN] 현재가 일괄 수집 실패(배치 호출 전체)", "ALL", e)
+        return {}
+
     prices: dict[str, float] = {}
-
-    def _fetch_one(coin: str) -> tuple[str, float | None]:
+    for item in data if isinstance(data, list) else []:
         try:
-            url = f"{UPBIT_BASE}/v1/ticker?markets={UPBIT_MARKETS[coin]}"
-            data = _http_get_json(url, timeout=timeout, retries=retries)
-            return coin, float(data[0]["trade_price"])
+            coin = reverse_markets.get(item["market"])
+            if coin is None:
+                continue  # 알 수 없는 마켓 응답은 무시 (우리가 요청한 6개 외 항목은 없어야 하지만 방어적으로 처리)
+            prices[coin] = float(item["trade_price"])
         except Exception as e:
-            # fetch_all_latest_candles/fetch_all_minute_history와 동일하게,
-            # FetchError(네트워크/HTTP 재시도 소진)뿐 아니라 Upbit 응답 형식이
-            # 예상과 달라 발생하는 KeyError/IndexError류까지 모두 잡아서
-            # 코인 1개의 오류가 fetch_all_latest_prices() 전체를 중단시키지
-            # 않도록 한다. (analysis_team 리포트 2026-11-16_1521_execution.md)
-            # 이 파일의 다른 두 fetch 함수는 모두 _log_fetch_exception()(코인별
-            # 1시간 쓰로틀)을 쓰는데 이 함수만 실패마다 무조건 전체
-            # 스택트레이스를 남겨 파일 내 로깅 패턴이 어긋나 있었다 — 지금은
-            # 이 함수의 호출부가 없어 실질 영향은 없지만, 통일해 향후 호출부가
-            # 생겨도 같은 트레이드오프가 적용되게 한다 (analysis_team execution
-            # 리포트 2026-11-29_0117 발견점 #2, 구체적 제안).
-            _log_fetch_exception(f"[WARN] {coin} 현재가 수집 실패", coin, e)
-            return coin, None
-
-    with ThreadPoolExecutor(max_workers=len(COINS)) as executor:
-        for future in as_completed(executor.submit(_fetch_one, coin) for coin in COINS):
-            coin, price = future.result()
-            if price is not None:
-                prices[coin] = price
+            # 응답은 왔지만 이 항목 하나의 형식이 예상과 달라 파싱 실패한
+            # 경우 — 이 항목만 건너뛰고 나머지 코인 파싱은 계속한다.
+            _log_fetch_exception(f"[WARN] 현재가 응답 항목 파싱 실패: {item!r}", "PARSE", e)
     return prices
 
 
