@@ -4262,5 +4262,85 @@
         "decision": "skipped",
         "reason": "진입/청산 조건의 핵심 파라미터(이동평균 기간, MACD 기간, 밴드폭 등)를 바꾸는 제안으로 '매매 핵심 판단'에 해당하며, 리포트 자신이 '실제 반영 전 learner.py의 signal_series 백테스트 경로로 성과 비교가 선행되어야 한다'고 명시해 코드 리뷰만으로 효과를 검증할 수 없다. synthesizer도 strategy vs risk 의견 충돌에서 risk 쪽(MAX_TRADE_FRACTION 재검토 선행 필요) 손을 들어주며 파라미터 단축 실행에 신중할 것을 권고함. 백테스트 선행 후 사람이 직접 판단.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "main_loop.py 일일 prune 로그 지점에 TRADES_ROW_COUNT_WARN_THRESHOLD(100만 건) 상수를 추가해, trades_row_count()가 임계치를 넘으면 경고 로그를 남김 (trades는 1차 원장이라 자동 삭제 대상 아님)",
+        "role": "storage (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "PRUNE_ELAPSED_WARN_THRESHOLD_SEC과 동일한 기존 패턴을 그대로 복제한 순수 관측/경고 로깅 추가로, 매매 판단이나 데이터 삭제 로직을 전혀 바꾸지 않는다. 임계값을 초과/이하로 넘기는 경계값 시뮬레이션으로 경고 로그가 의도대로만 트리거됨을 코드 리뷰만으로 명확히 검증했다.",
+        "commit": "690da11"
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "load_or_new_portfolio()에서 reset 모드 포트폴리오가 신규 생성되거나 RESET_DAYS 경과로 재초기화될 때마다 reset_started_at을 meta에 기록해, 전략 간 리셋 윈도 시작 시각이 실제로 동일 기간인지 추후 확인 가능하게 함",
+        "role": "risk (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "get_meta/set_meta(last_lstm_train 등)와 동일한 기존 패턴을 재사용한 순수 관측용 기록이며, 매매 판단(진입/청산/배분/손절)에는 전혀 쓰이지 않고 cumulative 모드는 대상에서 제외해 기존 동작을 바꾸지 않는다. 실제 sqlite DB에 대해 (a) reset 모드 최초 생성 (b) cumulative 모드 최초 생성(기록 안 됨) (c) 리셋 대상이지만 기한 전(기록 안 됨) (d) 기한 경과 재초기화, 네 경로를 스크립트로 시뮬레이션해 의도대로 동작함을 확인했다.",
+        "commit": "ebf1028"
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "retrain_lstm()의 fetch_all_minute_history() 호출 전후로 소요시간을 측정해 로그를 남겨, 재학습 데이터 수집 중 손절가드 미실행 공백이 실제로 얼마나 자주/길게 발생하는지 관측 가능하게 함",
+        "role": "execution (synthesizer Top3 #3)",
+        "decision": "skipped",
+        "reason": "코드를 직접 확인한 결과 main_loop.py의 retrain_lstm()에 이미 동일한 소요시간 로그(_fetch_started = time.monotonic() ~ 로그 출력)가 존재해 이번 제안이 요구하는 관측 지점이 이미 충족돼 있다. 추가로 바꿀 코드가 없어 새 커밋 없이 스킵.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "strategies.py 4개 조건식에 거래량 필터(volume_ma_period, min_volume_ratio)를 추가해 거래량이 기준 이하일 때 BUY/SELL을 HOLD로 강등",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "진입/청산 조건 자체를 바꾸는 '매매 핵심 판단' 변경이며, 리포트 스스로 '실제 백테스트로 신호 빈도/승률 변화를 확인하기 전까지는 코드에 반영하지 않는 것이 안전하다'고 명시해 코드 리뷰만으로 효과를 검증할 수 없다. 다음에 사람이 백테스트 선행 후 직접 판단.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "BollingerRSIStrategy.signal()에 변동성 상한(band_width/mid) 필터를 추가해 변동성 급팽창 추세장에서의 연속 매수(물타기성)를 줄임",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "평균회귀 전략의 핵심 진입 조건을 바꾸는 변경이며, 리포트 스스로 '두 제안 모두 실제 백테스트로 확인 전까지는 반영하지 않는 것이 안전하다'고 명시했다. 과도하게 타이트한 필터는 bollinger_rsi 본래 신호(변동성 확대 구간 반등 포착)를 과도하게 걸러낼 위험도 있어 백테스트 선행이 필요하다.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "lstm_model.py FEATURE_COLS에 BTC 등 교차 코인 수익률 피처(btc_ret)를 추가해 동조화 신호 반영",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "N_FEATURES가 늘어나 기존 저장된 .pt 체크포인트와 비호환되어 전체 코인 재학습이 강제되고, 재학습 직후에는 비교 가능한 이전 모델이 없어 VAL_ACC_ROLLBACK_THRESHOLD 안전장치가 그 1회에 한해 작동하지 않는다는 점을 리포트 스스로 명시했다. 코인 간 독립 신호라는 분산 설계와도 상충할 수 있어(BTC 급변 시 동시 신호) 기존 동작을 깨뜨릴 위험이 낮다는 기준을 만족하지 못한다. (lstm 리포트가 2026-11-29_1818 회차에서도 동일 제안을 했고 같은 이유로 스킵된 바 있다.) 다음에 사람이 직접 판단.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "train_model()의 배치 손실 계산에 recency weight(시간 지수감쇠 가중치)를 추가해 최근 데이터에 더 민감하게 반응하도록 함",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "실거래 신호에 직접 영향을 주는 학습 손실함수 변경으로 '매매 핵심 판단'에 해당하며, 리포트 스스로 'PROB_BUY_MIN/MAX 상향 취지(노이즈 매매 축소)와 반대로 최근 노이즈를 과하게 쫓을 위험'이 있다고 자기모순을 인지하고 '보수적으로 시작 필요'라 결론 내렸다. synthesizer도 strategy의 '신호를 더 걸러내는' 방향이 기존 설계 철학과 더 정합적이라 판단해 이 제안을 Top3에서 제외했다. 백테스트로 노이즈 추종 여부를 먼저 확인한 뒤 사람이 판단.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "train_model() 검증 블록에 NEUTRAL_BAND 적용 전 '전체 분포' 기준 confident-구간 정확도를 meta.json에 보조 지표로 추가 기록",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "매매 판단을 바꾸지 않는 순수 관측 지표 추가 자체는 반영 기준을 만족하지만, NEUTRAL_BAND 필터링 전/후 레이블을 모두 추적해야 해 구현 범위가 이번 회차 Top3보다 가볍지 않다. 동일 제안이 2026-11-29_1818 회차에도 올라와 같은 이유로 스킵됐다 — synthesizer도 이번 회차 Top3에서 제외해 시급성이 낮다고 분류했다. 다음 회차에 별도로 재평가.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "data_fetcher.fetch_all_minute_history()의 on_progress/_on_page 콜백에 _retrain_stop_loss_guard()를 코인당 1회 수준으로 호출해, 재학습 데이터 수집 중(최대 7~8분) 손절가드가 전혀 호출되지 않는 공백을 근본적으로 줄임",
+        "role": "execution",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '호출 빈도를 코인당 1회 정도로 제한하는 쓰로틀이 필요하며, 이 부분은 실제 운영 로그(빈도, 소요시간 분포)를 본 뒤에 설계를 구체화하는 것이 안전하다 — 실제 운영 데이터를 봐야 판단 가능'이라고 명시했다. DB 커넥션 경합(database is locked) 위험도 있어 운영 데이터 없이 바로 구현하기에는 위험도가 높다. 이번 회차는 관측(fetch 소요시간 로그, 이미 존재)까지만 확인하고, 근본 해결은 운영 로그 확보 후 사람이 설계.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_0020",
+        "proposal": "storage.stop_loss_counts_by_coin() 결과를 run.log에 1시간 단위 분산 출력하는 것 외에, 최근 4주 누적 비교를 보여주는 조회(기존 함수의 집계 기간만 확장)를 추가해 코인별 손절 빈도 차이를 사람이 숫자로 바로 판단하게 함",
+        "role": "risk",
+        "decision": "skipped",
+        "reason": "기존 함수 재사용으로 위험은 낮지만 synthesizer가 이번 회차 Top3로 선정하지 않았고, reset_started_at 기록(Top3 #2)과 비교해 시급성·효과가 낮다고 판단했다. 이번 회차는 Top3(및 그에 준하는 이미 구현된 항목 확인)까지만 보수적으로 반영 — 다음 회차에 재평가.",
+        "commit": null
     }
 ]
