@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-11-29_1818",
+  "generated_at": "2026-11-30_0020",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_execution.md",
-      "summary": "전반적으로 이미 매우 높은 수준으로 하드닝되어 있으며(예외 격리, SAVEPOINT 원자성, 레이트리미터, 쓰로틀 로깅 등), 유일하게 남은 실질적 리스크는 재학습 중 손절가드가 쓰는 현재가 조회 함수가 순차·느린 재시도 설정이라 네트워크 장애 시 \"매매 사이클이 멈춘 구간\"을 오히려 "
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_execution.md",
+      "summary": "전체적으로 예외처리/페이지네이션/로깅이 이미 여러 차례 분석팀 리포트를 거쳐 매우 촘촘하게 보강되어 있고, 사이클 드리프트도 `_elapsed` 보정으로 구조적으로 해결되어 있다 — 다만 LSTM 재학습의 \"데이터 수집\" 단계만 손절가드 체크 공백 구간으로 남아 있다."
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_lstm.md",
-      "summary": "피처 구성·시퀀스 길이·파인튜닝 lr 분리·롤백 안전장치는 이미 여러 차례 리포트를 거쳐 상당히 성숙한 상태이며 추가로 손볼 급한 결함은 없다. 다만 (1) 피처 셋이 가격·거래량·보조지표 계열에만 머물러 있고, (2) 검증 정확도가 실전 추론 분포와 완전히 같지 않다는 두 가지는 아직"
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_lstm.md",
+      "summary": "피처 구성, SEQ_LEN/모델 구조, 파인튜닝의 안전장치(검증 기반 롤백, finetune_chain_length 리셋)는 이미 여러 차례 개선을 거쳐 구조적으로 안정적이며, 급하게 고칠 결함은 없다. 다만 (1) 피처가 코인 자기 자신의 가격/거래량 파생 지표에만 머물러 있는 점과 "
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_risk.md",
-      "summary": "물타기(진입가 고정) 리스크는 이미 잘 고쳐져 있고, 손절 손실을 더 키우는 로직은 보이지 않는다. 다만 베팅 비율(0.9)과 코인 균등배분이 \"관측\"만 되고 \"조치\"로 이어지지 않는 부분이 남아 있다."
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_risk.md",
+      "summary": "TRADE_FRACTION/6코인 균등배분/물타기 리스크는 이미 구조적으로 잘 제어되어 있고, 남은 리스크는 \"코인별 변동성 차이가 균등 리스크 배분을 깨뜨릴 수 있다\"는 점과 \"리셋 포트폴리오 간 비교 기준이 전략마다 다를 수 있다\"는 점 두 가지다."
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_storage.md",
-      "summary": "이 storage.py는 이미 여러 차례 분석팀 리뷰를 거치며 스키마/인덱스/retention/동시성 문제를 거의 다 해소한 상태이고, 이번 리뷰에서 새로 지적할 만한 심각한 결함은 없었다 — 남은 것은 우선순위 낮은 관찰 포인트 수준이다."
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_storage.md",
+      "summary": "storage.py는 이미 여러 차례(2026-11-15 ~ 11-29)의 analysis_team 리포트를 거쳐 인덱스, 보관주기(prune), WAL 동시성 제어, 합성키 검증까지 체계적으로 보강된 상태다. 코드와 주석을 직접 대조 확인한 결과, 추가로 손볼 만한 심각한 구조적 문제"
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_strategy.md",
-      "summary": "4개 조건식의 로직 자체는 건전하지만, 파라미터가 모두 \"일봉용 교과서 기본값\"을 그대로 쓰고 있고 그 결과 4개 중 3개(ma_cross_rsi, macd_momentum, trend_follow)가 사실상 같은 추세추종 신호를 겹쳐서 내는 구조다."
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_strategy.md",
+      "summary": "RSI/볼린저 밴드 평탄구간 버그 등 이전 발견점은 이미 코드 주석에 반영되어 있으나, 거래량(volume) 컬럼이 입력에만 존재하고 4개 조건식 어디에서도 사용되지 않는 점이 가장 시급한 신규 발견점이다."
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-11-29_1818",
-      "path": "analysis_team/reports/2026-11-29_1818_synthesizer.md",
-      "summary": "**1. (execution) 재학습 중 손절가드가 쓰는 `fetch_all_latest_prices()` 개선** — `local/data_fetcher.py`에 timeout(5초)·retries(2회) 파라미터를 추가하고, 6개 코인 순차 호출을 `ThreadPoolExecutor"
+      "timestamp": "2026-11-30_0020",
+      "path": "analysis_team/reports/2026-11-30_0020_synthesizer.md",
+      "summary": "1. **trades 테이블 증가량 경고 로그 추가** (storage, `main_loop.py` 1604줄 직후) — `TRADES_ROW_COUNT_WARN_THRESHOLD` 상수를 추가해 임계치 초과 시 경고 로그만 남기는 순수 관측 코드. 기존 `*_WARN_THRESHOLD"
     }
   }
 }
