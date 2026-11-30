@@ -4454,5 +4454,53 @@
         "decision": "skipped",
         "reason": "코드 수정 제안이 아니라 운영자가 직접 의도한 설정값인지 확인해달라는 요청 — 이 스케줄 작업의 반영 대상(코드 변경)이 아니므로 기록만 남기고 사람 확인을 기다림.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "main_loop.py _record_db_error()가 last_db_error.json을 Path.write_text()로 직접 쓰는 비원자적 쓰기 — _touch_heartbeat()와 동일한 임시파일+replace() 패턴으로 교체",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "같은 파일 안에 이미 검증된 원자적 쓰기 패턴(heartbeat.txt)이 있고 그대로 재사용하는 변경. 매매 판단 로직과 전혀 무관한 순수 진단용 파일 I/O 경로만 바꾸고, 기존 동작을 깨뜨릴 위험이 낮으며(스키마/데이터 변환 불필요), 효과(쓰기 도중 크래시해도 최종 파일이 항상 마지막 완전한 JSON 상태를 유지)를 시뮬레이션으로 직접 검증 가능해 반영 기준을 전부 만족.",
+        "commit": "8a904d692e967c24f933aa14244a1a904f277aa1"
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "손절 전(미실현 손실 중) 같은 코인에 BUY 신호로 추가매수(물타기)가 적용된 횟수를 전략/코인별 전역 카운터로 세어 run.log + storage.set_meta()로 노출",
+        "role": "risk (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "buy()/apply_buy_signal()의 매매 판단 로직은 전혀 건드리지 않는 순수 관측용 추가로, 기존 확신도 분포/코인 쏠림/손절 빈도 카운터와 동일한 검증된 패턴을 재사용한다. 기존 동작을 깨뜨릴 위험이 낮고, '신규 진입/수익 중 추가매수/완전 청산 후 재진입은 집계되지 않고 손실 중 추가매수만 집계된다'는 효과를 직접 작성한 Portfolio 시뮬레이션으로 검증했다. 다만 '이 관측이 실제 손익을 악화시키는지', 하드 가드 도입 여부 자체는 운영 데이터를 봐야 판단 가능하므로 이번에는 관측 카운터만 추가하고 하드 가드는 여전히 보류.",
+        "commit": "acdb20ba8dbe2dbcb0c07ef46153bea0ae9c4ba6"
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "TRADES_ROW_COUNT_WARN_THRESHOLD 경보가 run.log에만 남는 현황을 대시보드/알림 채널 노출 여부로 점검 (storage 리포트 자체는 '이번 회차에 코드 변경이 필요한 구체적 항목은 없다'고 명시, dashboard.py를 보는 분석가 쪽에서 운영 프로세스를 점검할 것을 제안)",
+        "role": "storage (synthesizer Top3 #3)",
+        "decision": "skipped",
+        "reason": "storage 리포트 스스로 이 항목을 '코드 변경'이 아니라 '사람이 run.log를 주기적으로 확인하는지' 점검하는 운영 프로세스 확인으로 규정했고, 이번 회차 6개 리포트에는 dashboard.py를 전담하는 별도 분석가가 없어 '어떤 알림 채널에 어떻게 노출할지'를 판단할 근거(사람의 운영 습관, 원하는 알림 방식)가 코드만으로는 불충분하다. (참고로 confidence_stats/근접90% 경보는 이미 이전 회차에 동일한 meta+dashboard 배너 패턴으로 노출된 선례가 있어, 필요하다면 다음 회차에 동일 패턴으로 쉽게 추가 가능 — 다음에 사람이 직접 판단.)",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "lstm_model.py FEATURE_COLS에 BTC 1분 수익률(btc_ret)을 크로스코인 피처로 추가 (build_features(df, aux_df=None) 확장)",
+        "role": "lstm",
+        "decision": "skipped",
+        "reason": "N_FEATURES가 5→6으로 바뀌어 기존 저장된 .pt 체크포인트와 shape mismatch가 나 전 코인 모델을 처음부터(finetune=False) 재학습해야 하고, 도입 초기 val_accuracy가 일시적으로 낮아지는 과도기가 생길 수 있다고 리포트 스스로 명시. BTC 급변동 시 알트코인이 반대로 움직이는 탈동조화 구간에서는 이 피처가 노이즈로 작용할 수 있어, 효과(정확도 개선 여부)는 코드 리뷰만으로 검증 불가능하고 실제 재학습 결과(운영 데이터)를 봐야 판단 가능함.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "strategies.py 4개 전략(MACrossRSIStrategy/BollingerRSIStrategy/MACDStrategy/TrendFollowStrategy)의 signal()에 거래량(volume) 조건을 AND로 추가해 저유동성 구간의 가짜 신호 필터링",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "리포트 스스로 '이번 리뷰에서 새로 코드를 바꾸기보다 실제 백테스트가 선행되어야 한다'고 명시. 거래량 필터는 신호 발생 빈도를 크게 줄여 매매 기회 자체를 희소하게 만들 수 있고 배율/윈도우라는 새 미검증 파라미터를 추가하는 것이라 과최적화 위험이 있어, 매매 판단(진입/청산 조건)을 바꾸는 효과를 코드 리뷰만으로 검증할 수 없음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-11-30_1218",
+        "proposal": "ma_cross_rsi(short/long)를 macd_momentum(fast/slow)과 더 차별화(예: 5/15)해 두 전략의 신호 상관관계를 낮춤",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "실제 신호 상관계수 자체가 코드만으로는 확정 불가하고 운영 데이터(trading.db 신호 기록)로 확인해야 하는 부분이라고 리포트가 명시. 윈도우를 바꾸면 learner.py가 학습해 온 파라미터 히스토리/성과 통계와 단절되어 재학습이 필요하며, bollinger_rsi와의 반대 신호가 오히려 포트폴리오 다양성 효과일 수도 있어 '상관관계가 문제'라는 전제 자체를 실제 운영 데이터로 먼저 확인해야 함.",
+        "commit": null
     }
 ]
