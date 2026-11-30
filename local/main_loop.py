@@ -1281,6 +1281,24 @@ def run_one_cycle(conn) -> float | None:
 # 건드리지 않고, 재학습 중에도 최소 코인 수만큼(최대 6회) 손절 체크 기회가
 # 생긴다. 이 함수 자체의 모든 예외(현재가 조회 실패, DB 연결 실패 등)는
 # 삼켜서 재학습 진행을 절대 막지 않는다.
+#
+# 위 "코인 하나의 학습이 끝날 때마다"만으로는 재학습 중 실제로 가장 긴
+# 공백 구간을 덮지 못한다 — retrain_lstm()은 코인별 학습 루프에 들어가기
+# 전에 data_fetcher.fetch_all_minute_history()로 90일치 데이터를 통째로
+# 먼저 수집하며, 이 단계가 force_full이 여러 코인에 겹치면 공유 rate
+# limiter 때문에 최대 7~8분까지 걸릴 수 있다(위 함수 docstring, 같은 파일
+# 참고). 그동안은 이 가드가 단 한 번도 호출되지 않아, 정작 재학습 전체에서
+# 가장 오래 멈추는 구간이 보호 대상에서 빠져 있었다 (analysis_team
+# execution 리포트 2026-11-30_1821 발견점 #1, synthesizer Top3 #1).
+# fetch_all_minute_history()의 on_progress 콜백(코인마다 페이지 10개,
+# 약 1~2초 간격으로 반복 호출됨)에서 이 가드를 매번 돌리면 ticker
+# 재조회(네트워크)와 DB 조회가 과도히 잦아지므로, 최소 이 간격(초)을 두고
+# 쓰로틀한다 — synthesizer가 지적한 "가드 호출은 가볍게 유지"라는 트레이드
+# 오프를 따른 값이며, 정밀한 실시간성보다 "수 분간 완전히 무방비 상태"를
+# 없애는 데 목적이 있다.
+_FETCH_PHASE_GUARD_INTERVAL_SEC = 120
+
+
 def _retrain_stop_loss_guard() -> None:
     """재학습 코인별 학습 루프 중간에 호출하는 축소판 손절/강제청산 체크.
     run_one_cycle()의 신호 계산/거래 집계 등은 전혀 하지 않고, 모든 전략x모드
@@ -1341,10 +1359,24 @@ def retrain_lstm() -> bool:
     retrain_now.py를 동시에 돌리면 "database is locked"가 났다."""
     log.info(f"LSTM 재학습 시작 (최근 {HISTORY_DAYS_FOR_TRAIN}일 1분봉)...")
     results = []
+    # 이 함수 호출 시점을 기준점으로 삼아, 데이터 수집 단계 동안 손절가드를
+    # 마지막으로 돌린 시각을 추적한다(_FETCH_PHASE_GUARD_INTERVAL_SEC 설명
+    # 참고). retrain_lstm() 호출마다 새로 초기화되므로 이전 슬롯의 값이
+    # 남아 있을 걱정은 없다.
+    _last_fetch_guard_check = time.monotonic()
 
     def _on_fetch_progress(coin, i, total):
         set_progress("training", f"{coin} 데이터 수집 중... ({i}/{total})",
                      current_coin=coin, coin_index=i, coin_total=total, train_step="fetching")
+        # data_fetcher.fetch_all_minute_history()가 이 콜백 호출 자체를
+        # 스레드 간 print_lock으로 직렬화해주므로(여러 코인이 동시에 수집
+        # 중이어도 on_progress는 한 번에 한 스레드만 실행), 추가 락 없이 아래
+        # nonlocal 변수를 안전하게 읽고 쓸 수 있다.
+        nonlocal _last_fetch_guard_check
+        _now_mono_fetch = time.monotonic()
+        if _now_mono_fetch - _last_fetch_guard_check >= _FETCH_PHASE_GUARD_INTERVAL_SEC:
+            _last_fetch_guard_check = _now_mono_fetch
+            _retrain_stop_loss_guard()
 
     # fetch 단계와 train 단계 소요시간을 각각 남긴다. 기존에는 호출부(main()의
     # retrain_lstm() 주변)에서 전체 묶음 소요시간만 로그로 남겨, "사이클이 느려진
