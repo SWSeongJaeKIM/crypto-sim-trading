@@ -164,7 +164,8 @@ class _RateLimiter:
             self._next_allowed = max(now, self._next_allowed) + self._min_interval
 
 
-def _http_get_json(url: str, timeout: int = 10, retries: int = 3) -> dict | list:
+def _http_get_json(url: str, timeout: int = 10, retries: int = 3,
+                    max_retry_after_sec: float = 5.0) -> dict | list:
     last_err: Optional[Exception] = None
     for attempt in range(retries):
         try:
@@ -223,12 +224,21 @@ def _http_get_json(url: str, timeout: int = 10, retries: int = 3) -> dict | list
                     # #2). 다만 60초 사이클마다 호출되는
                     # fetch_latest_minute_candles(timeout=5, retries=2)가
                     # 이 때문에 사이클 드리프트 경고 임계값(30초)을 넘길
-                    # 정도로 오래 멈추면 안 되므로 상한(5초)을 둔다. 헤더가
-                    # 없거나 값 파싱이 실패하면 기존 고정 백오프로 폴백한다.
+                    # 정도로 오래 멈추면 안 되므로 상한(기본 5초)을 둔다.
+                    # 이 상한은 원래 "60초 주기 호출 경로"를 위해 고른
+                    # 값인데, 호출부 구분 없이 모든 경로(예: 시간 제약이
+                    # 사실상 없는 fetch_minute_history의 90일 수집 경로,
+                    # 하루 최대 10회만 호출)에도 동일하게 적용돼, Upbit이
+                    # 5초보다 긴 대기를 요구해도 일찍 재시도해 불필요한 추가
+                    # 429를 유발할 수 있었다 (analysis_team execution 리포트
+                    # 2026-11-30_1821 발견점 #3, synthesizer Top3 #3).
+                    # max_retry_after_sec을 파라미터로 받아 호출부가 자신의
+                    # 시간 제약에 맞는 상한을 고르게 한다. 헤더가 없거나 값
+                    # 파싱이 실패하면 기존 고정 백오프로 폴백한다.
                     retry_after = e.headers.get("Retry-After") if e.headers else None
                     if retry_after is not None:
                         try:
-                            sleep_sec = min(float(retry_after), 5.0)
+                            sleep_sec = min(float(retry_after), max_retry_after_sec)
                         except (TypeError, ValueError):
                             pass
                 time.sleep(sleep_sec)
@@ -391,7 +401,12 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
         if to_param:
             url += f"&to={to_param}"
         try:
-            raw = _http_get_json(url)
+            # 이 함수(fetch_minute_history)는 하루 최대 RETRAIN_TIMES_LOCAL(10)회만
+            # 호출되고 60초 사이클처럼 엄격한 시간 제약이 없는 경로이므로, 기본
+            # 5초보다 훨씬 긴 상한(60초)을 줘서 Upbit이 안내하는 Retry-After를
+            # 최대한 존중한다 (_http_get_json의 max_retry_after_sec 설명 참고,
+            # analysis_team execution 리포트 2026-11-30_1821 발견점 #3).
+            raw = _http_get_json(url, max_retry_after_sec=60.0)
         except FetchError:
             # 예전에는 이 예외가 그대로 fetch_minute_history() 밖으로 전파되어,
             # 650페이지 중 649페이지까지 모아둔 all_rows까지 통째로 버려지고
