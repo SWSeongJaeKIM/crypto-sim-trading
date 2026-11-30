@@ -1036,6 +1036,11 @@ def run_one_cycle(conn) -> float | None:
                     storage.add_slot_values(conn, key, now, _slot_values)
                     # 4개 쓰기가 모두 성공했으니 이 모드의 savepoint를 확정한다.
                     conn.execute("RELEASE mode_write")
+                    # 이 모드의 저장이 성공했으니, 혹시 이전에 이 모드(또는 다른
+                    # 경로)의 저장 실패로 남아있던 DB 에러 표시가 있다면 지운다
+                    # (analysis_team execution 리포트 2026-11-30_0618 발견점 #1,
+                    # synthesizer Top3 #1).
+                    _clear_db_error()
                     # 코인 쏠림 경고 — 저장 실패와 무관하게 평가할 수 있도록
                     # 별도 try로 감싸, 이 경고 자체의 오류가 위 저장 경로의
                     # except로 잘못 집계되지 않게 한다.
@@ -1076,6 +1081,13 @@ def run_one_cycle(conn) -> float | None:
                                    f"사이클 이 모드의 저장만 건너뜀 (같은 전략의 다른 모드나 "
                                    f"다른 전략의 저장에는 영향 없음, SAVEPOINT로 이 모드의 "
                                    f"쓰기는 전부 롤백됨): {e}")
+                    # 지금까지는 이 실패가 run.log에만 남고 대시보드의 DB 에러
+                    # 배너에는 반영되지 않아, 실거래 기록 쓰기가 반복 실패해도
+                    # 콘솔을 직접 보지 않으면 알 방법이 없었다. set_progress()의
+                    # 저장 실패만 배너에 뜨는 역설적 상황을 메운다 (analysis_team
+                    # execution 리포트 2026-11-30_0618 발견점 #1, synthesizer
+                    # Top3 #1).
+                    _record_db_error(f"run_one_cycle({key})", e)
                     continue
         except Exception as e:
             log.exception(f"[{strat_name}] 전략 처리 중 에러, 이번 사이클은 건너뜀 "
@@ -1341,6 +1353,12 @@ def retrain_lstm() -> bool:
             # 별도로 저장) — 여기서 잡는 예외는 "학습 기록(DB row)" 저장 실패일 뿐이다.
             log.exception(f"[retrain/{coin}] 학습 기록 저장 실패, 이 코인만 이번 슬롯 기록 누락"
                            f"(모델 가중치는 저장되었을 수 있음): {e}")
+            # run_one_cycle의 SAVEPOINT 실패와 마찬가지로, DB 쓰기 반복 실패를
+            # 대시보드에서 볼 수 있게 기록한다 (analysis_team execution 리포트
+            # 2026-11-30_0618 발견점 #1, synthesizer Top3 #1).
+            _record_db_error(f"retrain_lstm.add_model_training({coin})", e)
+        else:
+            _clear_db_error()
 
     # analysis_team 리포트 2026-11-21_2118(execution/synthesizer Top3 #1): results가
     # 전부 trained=False(예: 데이터 수집 전체 실패, 코인별 예외 전부 발생)여도
@@ -1370,6 +1388,12 @@ def retrain_lstm() -> bool:
                 "학습은 전부 성공했으나 last_lstm_train 메타 저장 실패 "
                 f"(모델 가중치는 이미 저장됨, 다음 사이클에 메타 저장만 재시도될 수 있음): {e}"
             )
+            # add_model_training과 동일한 이유로 대시보드 DB 에러 배너에 반영
+            # (analysis_team execution 리포트 2026-11-30_0618 발견점 #1,
+            # synthesizer Top3 #1).
+            _record_db_error("retrain_lstm.last_lstm_train", e)
+        else:
+            _clear_db_error()
     else:
         log.warning("이번 재학습 슬롯에서 코인이 전부 학습 실패 — last_lstm_train 메타를 갱신하지 않고 다음 사이클에 재시도합니다.")
     log.info(f"LSTM 재학습: 학습(fitting) 단계 {time.monotonic() - _train_started:.1f}초")
