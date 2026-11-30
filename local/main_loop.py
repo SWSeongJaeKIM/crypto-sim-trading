@@ -488,9 +488,35 @@ def load_or_new_portfolio(conn, strategy_name: str, mode: str = "cumulative",
                     log.warning("[%s] 리셋 직전 snapshot 기록 실패(무시하고 리셋 계속)", key, exc_info=True)
             else:
                 log.info(f"[{key}] {RESET_DAYS}일 경과 — 포트폴리오 초기화")
+            _record_reset_started(conn, strategy_name, key)
             return Portfolio.new(key, coins=COINS, initial_capital_krw=INITIAL_CAPITAL_KRW)
         return pf
+    if mode == "reset":
+        _record_reset_started(conn, strategy_name, key)
     return Portfolio.new(key, coins=COINS, initial_capital_krw=INITIAL_CAPITAL_KRW)
+
+
+def _record_reset_started(conn, strategy_name: str, key: str) -> None:
+    """전략별 "리셋" 포트폴리오가 새 RESET_DAYS일 윈도를 시작하는 시각을
+    meta(get_meta/set_meta, storage.py의 last_lstm_train 등과 동일한 패턴)에
+    기록한다. 전략마다 리셋 포트폴리오가 서로 다른 시점에 처음 생성되면(신규
+    전략 추가 등) "7일 리셋 윈도"가 전략 간에 어긋나, reset 포트폴리오끼리의
+    단기 성과 비교가 실제로는 동일 기간 비교가 아닐 수 있다는 점이 risk
+    리포트에서 지적됐다. 리셋/신규 생성 시점에 이 값만 남겨두면, 이후
+    대시보드 등에서 "전략별 리셋 윈도 시작 시각" 목록을 사람이 바로 볼 수
+    있다 — 매매 판단(진입/청산, 배분, 손절 등)에는 전혀 쓰이지 않는 순수
+    관측용 기록이라 기존 동작에 영향 없음 (analysis_team risk 리포트
+    2026-11-30_0020 발견점 #4, synthesizer Top3 #2). 기록 실패는 리셋/생성
+    자체를 막지 않도록 조용히 무시한다.
+    """
+    try:
+        storage.set_meta(conn, f"reset_started_at:{strategy_name}", {
+            "strategy": strategy_name,
+            "portfolio_key": key,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        })
+    except Exception:
+        log.warning("[%s] reset_started_at meta 기록 실패(무시하고 계속)", key, exc_info=True)
 
 
 def _reset_is_due(created_at_iso: str) -> bool:
