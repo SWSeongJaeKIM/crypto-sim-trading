@@ -4758,5 +4758,93 @@
     "decision": "skipped",
     "reason": "synthesizer가 이번 Top3에 포함하지 않고 다음 회차 후보로 남김. 매매 로직에 영향 없는 순수 관측 추가로 다음 회차에 반영 우선순위가 높으나, 이번 회차는 synthesizer가 선정한 Top3(bb_pctb 클리핑/빈 페이지 부분수집/사이클 소요시간 노출)만 반영하기로 함.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "retrain_lstm()의 _on_epoch 콜백(코인별 fitting/epoch 루프 구간)에도 재학습 중 손절가드를 걸어, 데이터 수집 단계(120초 쓰로틀)와 코인 학습 완료 직후에만 체크되던 공백을 메움",
+    "role": "execution (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "명백한 안전장치 공백(손절 체크 누락 가능 구간) 보강이며, 매매 판단 로직(진입/청산 조건, 베팅 비율, 손절 기준 자체)은 전혀 바꾸지 않고 안전장치 호출 빈도만 늘리는 변경. 기존 _on_fetch_progress와 동일한 쓰로틀 패턴을 그대로 재사용해 구조 변경 폭이 작고, 던지는 함수(_retrain_stop_loss_guard)도 이미 안전하게 예외를 흡수하도록 구현돼 있어 기존 동작을 깨뜨릴 위험이 낮다. 쓰로틀 로직을 스크립트로 시뮬레이션해 90초 간격으로만 호출되고 매 epoch마다 호출되지 않음을 확인.",
+    "commit": "9b6acb9b1a9aefdc4f1b7ba077598bfcd3314f03"
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "predictions 테이블에 resolved_at/elapsed_sec 컬럼을 추가해, 재학습 등으로 사이클이 수분~15분 멈춘 뒤 뒤늦게 확정된 예측을 '1분 뒤 방향 적중' 지표에서 구분·선택적 제외할 수 있게 함(prediction_accuracy_by_coin에 max_elapsed_sec 옵션 추가, 대시보드에서 120초로 적용)",
+    "role": "storage (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "매매 판단 로직과 무관한 지표 신뢰성 개선이며, 두 컬럼 모두 nullable로 추가해 기존 행/호출부(add_prediction, resolve_predictions 시그니처)에 영향이 없다. max_elapsed_sec 기본값이 None(필터 없음)이라 명시적으로 넘기지 않는 기존 호출은 동작이 완전히 동일하게 유지됨. ALTER TABLE ADD COLUMN은 SQLite에서 기존 행에 영향 없이 가능하지만, CREATE TABLE IF NOT EXISTS만으로는 이미 생성된 사용자 PC의 trading.db에는 컬럼이 반영되지 않는다는 점을 확인해 _ensure_column() 마이그레이션 헬퍼를 별도로 추가함 — 기존 DB 스키마를 흉내낸 임시 DB로 마이그레이션/재연결/확정/필터링 전 과정을 스크립트로 검증함.",
+    "commit": "4d4cf462d056b260ce3c04aead75ebb48a32c986"
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "lstm_model.train_model()의 학습 루프에 epoch별 검증 추적을 추가해, 학습 종료 후 마지막 epoch 가중치가 아니라 검증 점수가 가장 좋았던 epoch의 가중치를 최종 모델로 저장(best-checkpoint)",
+    "role": "lstm (synthesizer Top3 #3)",
+    "decision": "applied",
+    "reason": "거래 임계값/베팅 비율/손절 기준 등 '돈이 어떻게 움직이는지'를 직접 바꾸는 매매 핵심 판단이 아니라 모델 학습 절차(어느 epoch의 가중치를 쓸지)에 대한 구조적 개선으로 판단함 — 이전에 적용된 finetune_lr/3 변경과 같은 성격. N_FEATURES/모델 shape은 전혀 바꾸지 않아 기존 .pt 체크포인트와 완전히 호환되고, 기존 VAL_ACC_ROLLBACK_THRESHOLD 비교/저장 로직 자체도 건드리지 않았다(그 로직이 보는 지표가 '마지막 epoch' 대신 'best epoch' 기준으로 계산될 뿐). 합성 데이터로 (1) best_epoch이 실제로 마지막 epoch이 아닌 경우가 선택됨 (2) 파인튠 경로 (3) 저장된 가중치로 predict_proba 정상 동작 (4) 기존 롤백 안전장치가 best-checkpoint 도입 후에도 여전히 트리거됨을 스크립트로 각각 검증함. 다만 '베스트 epoch 선택' 자체가 검증셋에 대한 암묵적 과최적화 위험이 있다는 점은 리포트가 명시한 트레이드오프이며, 실제 운영 중 예측 품질 변화는 운영 데이터(실거래 val_accuracy 추이)로 추가 확인이 필요하다.",
+    "commit": "11d8b3b62b52f1b0227bc8d9fa432af91eb4672e"
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "data_fetcher.py의 ThreadPoolExecutor 결과 수집부(fetch_all_latest_candles/fetch_all_minute_history)에서 future.result() 자체를 try/except로 보호",
+    "role": "execution",
+    "decision": "skipped",
+    "reason": "리포트 자체가 '당장 코드 변경보다는 관찰 대상'이라고 명시하고, _log_fetch_exception 내부(dict get/set, 짧은 락 구간)에서 예외가 날 가능성은 사실상 희박하다고 평가함. 실제로 run.log에서 반복 예외가 관측되면 그때 고치는 것으로 충분하다는 리포트의 권고를 그대로 따름.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "손실 중(평균단가보다 낮은 상태) 추가매수(물타기)에 횟수 상한 하드가드 추가 (CoinSlot.losing_addon_buy_count + apply_buy_signal 호출 직전 임계치 체크)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "베팅 비율(진입 규모)이라는 매매 핵심 판단을 바꾸는 제안이며, 리포트 자체가 '임계치 숫자는 바로 넣지 말고 로그 분포를 먼저 확인해 정하라'며 '지금 당장 코드를 바꾸라는 의미는 아니다'라고 명시함. 효과(유효한 분할매수 기회 축소 vs 손실 확대 방지)는 실제 운영 데이터(물타기 발생 빈도, 손익 분포)를 봐야 판단 가능해 코드 리뷰만으로 검증 불가 — 11-16/11-28/11-29에도 반복 지적된 패턴이므로 다음 회차에 로그 분포 확인 후 재검토 필요.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "near-cap(고확신 90% 근접 베팅) 경고에 'N시간 연속 30% 초과' 같은 누적 조건을 추가해 1회성 WARNING이 아닌 지속 상태를 별도 meta 플래그로 노출",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "리포트가 '다음 개선 후보로 고려할 수 있다'는 수준으로만 제시한 구체화되지 않은 제안이며, 로그 심각도 설계(레벨 상향 대신 별도 플래그) 자체도 추가 설계가 필요함. 이번 회차 synthesizer Top3에 포함되지 않았고, 실제 손익 영향 판단에는 운영 데이터가 필요함.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "Strategy 베이스 클래스에 공용 저유동성(거래량) 가드 헬퍼를 추가해 4개 조건식 모두 거래량이 평균 대비 낮으면 신호를 HOLD로 억제",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "4개 전략 전부의 진입 조건을 바꾸는 매매 핵심 판단. 리포트 자체가 '거래량이 원래 적은 알트코인/새벽 시간대에는 신호 자체가 거의 나지 않아 매매 기회를 과도하게 놓칠 수 있다'는 트레이드오프를 명시하고 '반드시 백테스트로 임계값을 조정해야 함'이라고 밝힘 — 코드 리뷰만으로는 순효과 판단 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "ma_cross_rsi의 SELL측 RSI 필터(curr_rsi > rsi_sell_min 게이트)를 제거/완화해 급락장에서 청산 지연을 줄임",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "청산 조건을 바꾸는 매매 핵심 판단. 리포트가 '일시적 조정에서도 더 쉽게 손절해버려 휩소 손실이 늘어날 수 있다'며 '실제 적용 여부는 백테스트 결과로만 판단 가능'하다고 명시함.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "ma_cross_rsi/macd_momentum/trend_follow 3개 전략의 신호 상관관계를 learner.py/백테스트 단에서 측정해 실제 분산 효과가 있는지 확인",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "코드 수정 제안이 아니라 '코드 수정보다는 백테스트 단에서 측정 권장'이라는 분석/검증 작업 제안 — strategies.py 자체는 구조상 문제가 없다고 리포트가 명시함. 이 스케줄 작업은 코드 반영만 수행하므로 해당 없음으로 기록.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "build_features에 볼린저 밴드폭(bb_bandwidth)과 시간대(hour_sin 등) 피처를 추가해 LSTM 입력에 변동성 크기/시간 패턴 신호 반영",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES가 바뀌어 기존 저장 가중치(.pt) 전체가 무효화되고 전체 코인 재학습이 강제되는 구조 변경 — '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 어긋남(과거 11-16 회차의 동일 성격 제안도 같은 이유로 skip됨). 효과(예측 정확도 개선 여부)도 실제 val_accuracy로만 검증 가능해 코드 리뷰만으로 판단 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1217",
+    "proposal": "build_features(df, btc_df=None)처럼 선택적 인자로 BTC 수익률을 받아 알트코인 LSTM 모델에 코인간 상관관계 피처 추가",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "위 밴드폭/시간대 피처 추가와 동일하게 N_FEATURES 변경으로 기존 체크포인트 전량 무효화 + 호출부(main_loop.py) 동시 수정이 필요한 구조 변경 폭이 큰 제안 — 리포트 자체도 '구조 변경 폭이 커서 우선순위는 낮게'라고 명시함.",
+    "commit": null
   }
 ]
