@@ -289,6 +289,19 @@ _warned_coin_concentration: dict[tuple[str, str], float] = {}
 _COIN_CONCENTRATION_LOG_INTERVAL_SEC = 3600
 _COIN_CONCENTRATION_WARN_RATIO = 0.4
 
+# 위 코인 쏠림 경고는 "거래 후 슬롯 비중"만 사후적으로 보여줄 뿐, "이번 거래
+# 자체가 total_value_krw 대비 몇 %였는지"는 어디에도 기록되지 않았다 — 슬롯이
+# 커질수록(코인 간 자금 이동이 없는 cumulative 구조라 슬롯은 독립적으로
+# 불어난다) MAX_TRADE_FRACTION(슬롯 cash 대비 비율)이 적용하는 거래 1건의
+# 절대 KRW 규모도 같이 커지는데, 쏠림+고확신 거래가 겹치는 바로 그 순간의
+# 집중 리스크를 직접 볼 지표가 비어 있었다. 매매 판단 로직은 전혀 건드리지
+# 않는 순수 관측이며, 기존 코인 쏠림(0.4)보다 낮은 임계값을 써서 "거래 단위"
+# 집중도를 따로 본다. (포트폴리오 키, 코인)별 1시간 쓰로틀은 코인 쏠림 경고와
+# 동일한 패턴 (analysis_team risk 리포트 2026-12-01_1821 발견점 #1, 구체적
+# 제안, synthesizer Top3 #3).
+_warned_trade_notional: dict[tuple[str, str], float] = {}
+_TRADE_NOTIONAL_WARN_RATIO = 0.15
+
 # 코인 균등(1/6) 자본 배분이어도 "손절 발동 빈도"까지 균등하다는 보장은 없다
 # — 변동성이 큰 코인(예: DOGE)은 동일한 STOP_LOSS_PCT(가격% 기준)를 더
 # 자주/빠르게 건드릴 수 있다. 위 코인 쏠림 경고는 "평가금액 비중"만 보고
@@ -336,6 +349,14 @@ _simultaneous_stop_stats = {"last_logged": None}
 # synthesizer Top3 #2).
 _LOSING_ADDON_BUY_LOG_INTERVAL_SEC = 3600
 _losing_addon_buy_counts: dict[tuple[str, str], int] = {}
+# first_entry_price_krw 고정으로 손절 트리거 %가 밀리는 문제는 이미
+# 해결됐지만, 같은 드로다운 중 BUY가 반복되면 qty가 계속 늘어 손절 시점의
+# 손실 "금액"은 건수와 무관하게 커질 수 있다 — 건수만 세는 위
+# _losing_addon_buy_counts와 나란히 실제 투입 금액(KRW)도 누적해, 금액 규모를
+# 사람이 판단할 근거로 남긴다. buy()/apply_buy_signal() 로직은 전혀 건드리지
+# 않는 순수 관측 추가다 (analysis_team risk 리포트 2026-12-01_1821 발견점 #2,
+# 구체적 제안, synthesizer Top3 #3).
+_losing_addon_buy_krw: dict[tuple[str, str], float] = {}
 _losing_addon_buy_stats = {"last_logged": None}
 
 
@@ -1033,15 +1054,29 @@ def run_one_cycle(conn) -> float | None:
                         # apply_buy_signal 설명 참고)은 "추가매수"가 아니므로
                         # slot.qty > 0(이미 롱 보유 중)인 경우만 집계한다.
                         _addon_slot = pf.slots[coin]
-                        if (_addon_slot.qty > 0
-                                and _addon_slot.first_entry_price_krw > 0
-                                and price < _addon_slot.first_entry_price_krw):
+                        _is_losing_addon = (
+                            _addon_slot.qty > 0
+                            and _addon_slot.first_entry_price_krw > 0
+                            and price < _addon_slot.first_entry_price_krw
+                        )
+                        if _is_losing_addon:
                             _addon_key = (strat_name, coin)
                             _losing_addon_buy_counts[_addon_key] = (
                                 _losing_addon_buy_counts.get(_addon_key, 0) + 1
                             )
+                        _trades_before_buy = len(pf.new_trades)
                         pf.apply_buy_signal(coin, price, fraction,
                                              reason=f"{strat_name} BUY (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
+                        # buy()가 실제로 체결됐는지(현금 고갈 등으로 스킵되지
+                        # 않았는지)는 new_trades에 새 Trade가 추가됐는지로
+                        # 확인한다 — len 비교 없이 new_trades[-1]만 쓰면, 이번
+                        # 호출이 스킵된 경우 직전 코인의 거래를 잘못 이 코인의
+                        # 추가매수 금액으로 집계하게 된다.
+                        if _is_losing_addon and len(pf.new_trades) > _trades_before_buy:
+                            _losing_addon_buy_krw[_addon_key] = (
+                                _losing_addon_buy_krw.get(_addon_key, 0.0)
+                                + pf.new_trades[-1].amount_krw
+                            )
                     elif signal_ == "SELL":
                         pf.apply_sell_signal(coin, price, fraction,
                                               reason=f"{strat_name} SELL (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
@@ -1123,6 +1158,37 @@ def run_one_cycle(conn) -> float | None:
                                 )
                     except Exception as e:
                         log.warning(f"[{key}] 코인 쏠림 경고 계산 중 에러(무시하고 계속 진행): {e}")
+
+                    # 거래 1건 집중도(notional_ratio) 경고 — 코인 쏠림 경고와
+                    # 별개로, "이번 거래 자체가 total_value_krw 대비 몇 %였는지"를
+                    # 본다. 위 코인 쏠림 경고와 같은 이유로 별도 try로 감싼다.
+                    # 매매 판단 로직은 전혀 건드리지 않는 순수 관측 추가다
+                    # (analysis_team risk 리포트 2026-12-01_1821 발견점 #1,
+                    # 구체적 제안, synthesizer Top3 #3).
+                    try:
+                        if total_value > 0:
+                            now_mono = time.monotonic()
+                            for _trade in _trades:
+                                _amt = _trade.get("amount_krw")
+                                _coin = _trade.get("coin")
+                                if not _amt or not _coin:
+                                    continue
+                                _notional_ratio = _amt / total_value
+                                if _notional_ratio < _TRADE_NOTIONAL_WARN_RATIO:
+                                    continue
+                                _nk = (key, _coin)
+                                _last_n = _warned_trade_notional.get(_nk)
+                                if _last_n is not None and (now_mono - _last_n) < _COIN_CONCENTRATION_LOG_INTERVAL_SEC:
+                                    continue
+                                _warned_trade_notional[_nk] = now_mono
+                                log.warning(
+                                    f"[{key}] 고농도 거래: {_coin} {_trade.get('side')} 거래금액이 "
+                                    f"포트폴리오 총 평가금액의 {_notional_ratio:.1%}를 차지 (임계값 "
+                                    f"{_TRADE_NOTIONAL_WARN_RATIO:.0%}) — 관측용 경고이며 "
+                                    f"자동 리밸런싱/거래 제한은 하지 않음"
+                                )
+                    except Exception as e:
+                        log.warning(f"[{key}] 거래 집중도(notional_ratio) 경고 계산 중 에러(무시하고 계속 진행): {e}")
                 except Exception as e:
                     # SAVEPOINT 안에서 실패했으니 이 모드의 4개 쓰기(이미 성공한
                     # 것까지 포함)만 롤백한다. ROLLBACK TO는 savepoint 생성
@@ -1274,23 +1340,38 @@ def run_one_cycle(conn) -> float | None:
         _losing_addon_buy_stats["last_logged"] = _now_mono_conf
     elif (_now_mono_conf - _last_logged_addon) >= _LOSING_ADDON_BUY_LOG_INTERVAL_SEC:
         if _losing_addon_buy_counts:
+            # 건수(_losing_addon_buy_counts)는 "같은 드로다운 중 추가매수가
+            # 반복되는지"는 보여주지만, qty가 계속 늘어 손절 시점의 손실
+            # "금액"이 커지는 효과는 건수만으로 알 수 없다 — 금액 합계
+            # (_losing_addon_buy_krw)를 나란히 노출한다. 건수 집계에 있던
+            # 전략/코인 키가 금액 집계에 없을 수 있어(예: buy()가 현금 고갈로
+            # 스킵된 경우) .get(..., 0.0)으로 방어한다 (analysis_team risk
+            # 리포트 2026-12-01_1821 발견점 #2, 구체적 제안, synthesizer
+            # Top3 #3).
             _addon_breakdown = ", ".join(
-                f"{_s}/{_c}:{_n}건"
+                f"{_s}/{_c}:{_n}건/{_losing_addon_buy_krw.get((_s, _c), 0.0):,.0f}원"
                 for (_s, _c), _n in sorted(_losing_addon_buy_counts.items())
             )
             _addon_total = sum(_losing_addon_buy_counts.values())
+            _addon_total_krw = sum(_losing_addon_buy_krw.values())
             log.info(f"[손실 중 추가매수 관측] 최근 "
                      f"{_LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60}분간 "
                      f"최초 진입가보다 낮은 가격에서 추가매수(BUY) 적용 "
-                     f"{_addon_total}건 (전략/코인별: {_addon_breakdown}) — 관측용 집계, "
+                     f"{_addon_total}건/{_addon_total_krw:,.0f}원 "
+                     f"(전략/코인별: {_addon_breakdown}) — 관측용 집계, "
                      f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
             try:
                 storage.set_meta(conn, "losing_addon_buy_stats", {
                     "window_minutes": _LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60,
                     "total": _addon_total,
+                    "total_krw": _addon_total_krw,
                     "by_strategy_coin": {
                         f"{_s}/{_c}": _n
                         for (_s, _c), _n in _losing_addon_buy_counts.items()
+                    },
+                    "by_strategy_coin_krw": {
+                        f"{_s}/{_c}": _krw
+                        for (_s, _c), _krw in _losing_addon_buy_krw.items()
                     },
                     "updated_at": now,
                 })
@@ -1299,6 +1380,7 @@ def run_one_cycle(conn) -> float | None:
                 # 막지 않는다 — set_progress()와 동일한 원칙.
                 log.warning(f"losing_addon_buy_stats 메타 저장 실패(무시하고 계속 진행): {e}")
         _losing_addon_buy_counts.clear()
+        _losing_addon_buy_krw.clear()
         _losing_addon_buy_stats["last_logged"] = _now_mono_conf
 
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
