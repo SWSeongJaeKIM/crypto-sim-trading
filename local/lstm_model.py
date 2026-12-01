@@ -202,7 +202,14 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
 
     저장은 두 곳에: 최신 가중치는 {coin}_lstm.pt(추론용, 매번 덮어씀),
     그리고 history/{coin}_lstm_YYYY-MM-DD.pt 로 그날 날짜 사본도 같이 남긴다
-    (하루 여러 번 재학습해도 그날 파일은 마지막 결과로 덮어씀 — 날짜당 1개 유지)."""
+    (하루 여러 번 재학습해도 그날 파일은 마지막 결과로 덮어씀 — 날짜당 1개 유지).
+
+    epoch별 best-checkpoint: epochs를 다 돈 마지막 가중치를 그대로 쓰지 않고,
+    매 epoch 끝에 검증셋으로 평가해(아래 VAL_ACC_ROLLBACK_THRESHOLD 비교가 쓰는
+    것과 동일한 기준 — 확신 구간 정확도 우선, 표본 부족 시 전체 val_accuracy로
+    폴백) 가장 점수가 좋았던 epoch의 가중치로 되돌린 뒤 그걸 "이번 학습 결과"로
+    취급한다. 반환값/meta의 val_accuracy 등은 전부 이 best-epoch 기준이고,
+    best_epoch(1-indexed, 1 ~ epochs)로 몇 번째였는지 함께 남긴다."""
     X, y = build_dataset(df, seq_len=seq_len)
     timestamp = pd.Timestamp.now(tz="UTC").isoformat()
     data_start = str(df["open_time"].iloc[0]) if len(df) else None
@@ -267,8 +274,48 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
     X_val_t = torch.from_numpy(X_val).to(DEVICE)
     y_val_t = torch.from_numpy(y_val).to(DEVICE)
 
+    def _eval_val():
+        """현재 model 가중치로 검증셋 평가. (val_acc, val_accuracy_confident,
+        n_confident_val_samples)를 반환 — 아래 epoch별 best-checkpoint 추적과
+        학습 종료 후 최종 지표 계산이 완전히 같은 기준으로 평가하도록 공용
+        helper로 뺐다(둘이 각자 구현되면 나중에 한쪽만 고쳐져 기준이 갈라질
+        위험이 있다)."""
+        model.eval()
+        with torch.no_grad():
+            val_logits = model(X_val_t)
+            val_probs = torch.sigmoid(val_logits)
+            val_pred = (val_probs > 0.5).float()
+            val_acc = (val_pred == y_val_t).float().mean().item()
+            # 실제 매매 신호는 PROB_BUY_MIN/PROB_SELL_MAX 확신 구간에서만 나가므로,
+            # 그 구간만의 정확도도 따로 계산해둔다 (위 MIN_CONFIDENT_VAL_SAMPLES
+            # 설명 참고). 샘플이 가드값보다 적으면 노이즈가 커서 None으로 둔다.
+            confident_mask = (val_probs >= PROB_BUY_MIN) | (val_probs <= PROB_SELL_MAX)
+            n_confident_val_samples = int(confident_mask.sum().item())
+            val_accuracy_confident = None
+            if n_confident_val_samples >= MIN_CONFIDENT_VAL_SAMPLES:
+                val_accuracy_confident = (
+                    val_pred[confident_mask] == y_val_t[confident_mask]
+                ).float().mean().item()
+        model.train()
+        return val_acc, val_accuracy_confident, n_confident_val_samples
+
     model.train()
     n_batches = max(1, len(X_train) // batch_size)
+    # epoch별 best-checkpoint: 이전에는 epochs(기본 8)를 고정으로 다 돈 뒤
+    # 마지막 epoch 가중치를 그대로 저장/추론에 썼다 — 몇 번째 epoch이 실제로
+    # 가장 좋았는지 알 방법이 없어, 과적합 방향으로 넘어간 마지막 epoch
+    # 가중치를 그대로 쓸 위험이 있었다(analysis_team lstm 리포트
+    # 2026-12-01_1217 발견점 #2, synthesizer Top3 #3). 매 epoch 끝에 가볍게
+    # (val_frac 비율의 검증셋 forward pass 1회, 8 epoch 기준 비용 증가는
+    # 미미함) 평가해서, VAL_ACC_ROLLBACK_THRESHOLD 비교가 쓰는 것과 동일한
+    # 기준(확신 구간 정확도 우선, 샘플 부족 시 전체 val_acc로 폴백)으로 가장
+    # 좋았던 epoch의 가중치를 기억해뒀다가 학습 종료 후 그 가중치로 되돌린다.
+    # 이후의 VAL_ACC_ROLLBACK_THRESHOLD 비교/저장 로직은 전혀 바뀌지 않는다 —
+    # 그 로직이 보는 val_acc/val_accuracy_confident가 "마지막 epoch" 대신
+    # "best epoch" 기준으로 계산될 뿐이다.
+    best_state_dict = None
+    best_epoch = None
+    best_score = None
     for epoch in range(epochs):
         perm = torch.randperm(len(X_train), device=DEVICE)
         for b in range(n_batches):
@@ -286,23 +333,20 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
             # 너무 벌어질 수 있어 epoch 단위로도 찍을 수 있게 콜백을 열어둔다.
             on_epoch(coin, epoch + 1, epochs)
 
-    model.eval()
-    with torch.no_grad():
-        val_logits = model(X_val_t)
-        val_probs = torch.sigmoid(val_logits)
-        val_pred = (val_probs > 0.5).float()
-        val_acc = (val_pred == y_val_t).float().mean().item()
+        _epoch_val_acc, _epoch_val_acc_confident, _ = _eval_val()
+        _epoch_score = _epoch_val_acc_confident if _epoch_val_acc_confident is not None else _epoch_val_acc
+        # ">="라서 동점이면 더 나중 epoch(더 많이 학습된 쪽)을 택한다 — 완전히
+        # 평평한 점수 구간에서는 추가 학습이 최소한 해는 끼치지 않았다고 보는
+        # 편이 자연스럽다.
+        if best_score is None or _epoch_score >= best_score:
+            best_score = _epoch_score
+            best_epoch = epoch + 1
+            best_state_dict = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
-        # 실제 매매 신호는 PROB_BUY_MIN/PROB_SELL_MAX 확신 구간에서만 나가므로,
-        # 그 구간만의 정확도도 따로 계산해둔다 (위 MIN_CONFIDENT_VAL_SAMPLES
-        # 설명 참고). 샘플이 가드값보다 적으면 노이즈가 커서 None으로 둔다.
-        confident_mask = (val_probs >= PROB_BUY_MIN) | (val_probs <= PROB_SELL_MAX)
-        n_confident_val_samples = int(confident_mask.sum().item())
-        val_accuracy_confident = None
-        if n_confident_val_samples >= MIN_CONFIDENT_VAL_SAMPLES:
-            val_accuracy_confident = (
-                val_pred[confident_mask] == y_val_t[confident_mask]
-            ).float().mean().item()
+    if best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
+
+    val_acc, val_accuracy_confident, n_confident_val_samples = _eval_val()
 
     # 이전 저장 모델의 val_accuracy와 비교해, 이번 학습으로 성능이 크게
     # 떨어졌으면 저장을 건너뛰고 기존 가중치를 그대로 유지한다 (아래
@@ -380,6 +424,7 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
             "timestamp": timestamp,
             "finetune_chain_length": finetune_chain_length,
             "train_label_balance": train_label_balance,
+            "best_epoch": best_epoch,
         }))
 
         _loaded_models.pop(coin, None)  # 추론 캐시 무효화 (다음 predict_proba가 새 가중치 로드)
@@ -402,6 +447,7 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
         "prev_val_accuracy_confident": prev_val_acc_confident,
         "finetune_chain_length": finetune_chain_length if should_save else prev_chain_length,
         "train_label_balance": round(train_label_balance, 4) if train_label_balance is not None else None,
+        "best_epoch": best_epoch,
         "epochs": epochs,
         "timestamp": timestamp,
         "data_start": data_start,
