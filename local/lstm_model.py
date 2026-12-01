@@ -105,6 +105,16 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     macd_hist = hist / close  # 가격 스케일 영향 제거
     upper, mid, lower = bollinger(close, period=20, num_std=2)
     bb_pctb = (close - lower) / (upper - lower).replace(0, np.nan)
+    # bb_pctb도 vol_chg와 구조적으로 같은 아웃라이어 위험이 있다: 변동성이
+    # 급격히 줄어드는 스퀴즈 구간에서는 (upper-lower)가 0에 가까워지지만
+    # 정확히 0은 아니므로 위의 .replace(0, np.nan)이 걸러내지 못하고 값이
+    # 수십~수백 배로 튈 수 있다. 다른 피처(rsi14 0~1, macd_hist 소수점)와
+    # 스케일이 어긋나는 시점이 섞이면 LSTM 은닉상태가 과도하게 흔들릴 수
+    # 있어, 밴드 안쪽(0~1)과 정상적인 돌파(약간 벗어난 범위)는 보존하면서
+    # 극단값만 막는 범위로 클리핑한다. 피처 차원/순서는 그대로라 기존 저장된
+    # .pt 가중치와 호환되고 재학습도 필요 없다 (analysis_team lstm 리포트
+    # 2026-12-01_0617 발견점 #1, synthesizer Top3 #1).
+    bb_pctb = bb_pctb.clip(-1.5, 2.5)
 
     feat = pd.DataFrame({
         "ret": ret,
