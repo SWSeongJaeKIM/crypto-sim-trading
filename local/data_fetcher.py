@@ -423,6 +423,36 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
                 break
             raise
         if not raw:
+            # 과거엔 "빈(0개) 응답 = 더 이상 데이터 없음"으로 보고 그냥 멈췄다.
+            # 하지만 count=200 미만(1~199개) 응답은 이미 "목표(cutoff) 도달
+            # 전에 받으면 일시적 결손일 가능성이 높다"고 보고 is_partial=True +
+            # 경고를 남기도록 돼 있다(486행 근처, 2026-11-29_0018 발견점 #1).
+            # 그 연장선인 "정확히 0개" 응답만 여기서 더 일찍 break돼 같은
+            # 부분수집 판정을 전혀 거치지 않았다. COINS는 전부 상장된 지 오래된
+            # 코인이라(상단 주석) cutoff 도달 전에 빈 응답을 받는 건 "상장
+            # 초기라 데이터 없음"이 아니라 거의 항상 Upbit 쪽 일시적 결손이므로,
+            # 이미 1페이지 이상 모은 상태(oldest_time이 직전 페이지 기준으로
+            # 정의돼 있음)에서는 1~199개 응답과 동일하게 취급한다. page_idx==1
+            # (처음부터 전혀 못 받은 경우)은 아래 "all_rows가 비어 있으면 정상
+            # 상황"분기가 이미 다루므로 여기서는 건드리지 않는다 (analysis_team
+            # execution 리포트 2026-12-01_0617 발견점 #1, synthesizer Top3 #2).
+            if page_idx > 1 and oldest_time > effective_cutoff:
+                now_mono = time.monotonic()
+                with _warned_short_page_before_cutoff_lock:
+                    last_warned = _warned_short_page_before_cutoff.get(market)
+                    should_warn = (
+                        last_warned is None
+                        or (now_mono - last_warned) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                    )
+                    if should_warn:
+                        _warned_short_page_before_cutoff[market] = now_mono
+                if should_warn:
+                    log.warning(
+                        f"{market} 페이지 {page_idx}에서 빈(0개) 응답 — "
+                        f"목표({effective_cutoff}) 도달 전이라 상장 초기가 아니면 "
+                        f"일시적 응답 결손일 수 있음"
+                    )
+                is_partial = True
             break
 
         # 위 FetchError 처리는 HTTP 호출 자체의 실패만 감쌌다. 바로 아래 필드
