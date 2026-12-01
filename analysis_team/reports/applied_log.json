@@ -4606,5 +4606,69 @@
         "decision": "skipped",
         "reason": "리포트 스스로 '지금 당장 코드를 바꾸라는 뜻이 아니고, 관측 데이터가 쌓인 뒤의 다음 단계로 제안'이라고 명시 — 아직 반영 대상이 아니며 의도적 분할매수(DCA) 전략과 구분이 안 돼 정상 로직을 오작동시킬 위험도 리포트에 언급됨. 카운터 관측을 계속하며 데이터가 더 쌓인 뒤 사람이 판단.",
         "commit": null
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "_retrain_stop_loss_guard()의 3개 except 블록(현재가 재조회 실패, 포트폴리오별 처리 실패, DB 연결 실패)에 _record_db_error()를 추가해, 재학습 중 유일한 손절 안전장치가 계속 실패해도 대시보드가 조용한 비대칭을 해소",
+        "role": "execution (synthesizer Top3 #1)",
+        "decision": "applied",
+        "reason": "명백한 경보 체계 공백(안전장치 실패가 대시보드에 노출되지 않음)에 대한 수정이며, run_one_cycle()/retrain_lstm()과 동일한 기존 _record_db_error() 호출 패턴을 그대로 재사용해 구현 난이도가 낮다. 매매 판단(진입/청산 조건, 베팅 비율, 손절 기준)을 전혀 바꾸지 않고, 포트폴리오 조회/업데이트/log 호출을 몽키패치해 3개 except 경로 모두에서 _record_db_error가 올바른 context로 호출됨을 시뮬레이션으로 검증함.",
+        "commit": "2984206bdbd7ec4a544cab5577b6e61ada178c31"
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "이미 구현되어 dashboard.py에서만 쓰이던 storage.simultaneous_stop_events()를 main_loop.py의 1시간 주기 로깅 블록에 추가 호출해 run.log에도 노출 (lookback_days=1)",
+        "role": "risk (synthesizer Top3 #2)",
+        "decision": "applied",
+        "reason": "새 쿼리/스키마 없이 기존 함수를 재사용하는 순수 관측용 추가로, 매매/손절 로직에 전혀 영향을 주지 않는다. 기존 코인별 손절 분포 로깅 블록과 동일한 1시간 쓰로틀 패턴을 그대로 적용했고, 효과(동시손절 집계 및 로그 문구)를 임시 sqlite DB에 샘플 trades를 넣어 시뮬레이션으로 검증 가능했다. 리포트도 '사람이 보고 판단하는 관측용'이라고 명시해 자동 매매 중단으로 이어지지 않음을 확인.",
+        "commit": "772e3af6d77bdef36b4a8320bfaf317a6370ecf9"
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "lstm_model.py의 BCEWithLogitsLoss()에 y_train 클래스 비율 기반 pos_weight를 추가해 라벨(상승/하락) 불균형을 보정하고, meta.json/반환값에 train_label_balance를 추가해 추이 관측 가능하게 함",
+        "role": "lstm (synthesizer Top3 #3)",
+        "decision": "applied",
+        "reason": "거래 임계값/베팅 비율/손절 기준 등 '돈이 어떻게 움직이는지'를 직접 바꾸는 매매 핵심 판단이 아니라, 모델 학습 절차(손실함수)의 통계적 정확성을 보정하는 구조적 개선으로 판단함(2026-11-16_1220 lstm finetune_lr 적용 때와 동일한 판단 기준 적용). N_FEATURES/모델 shape을 바꾸지 않아 기존 .pt 체크포인트와 호환되며, 합성 OHLC 데이터로 균형/완전불균형 라벨 양쪽을 시뮬레이션해 pos_weight 계산과 학습 파이프라인이 끝까지 정상 동작함을 코드 리뷰만으로 검증함. 다만 리포트가 명시한 대로 적용 후 val_accuracy 지표가 '기준 자체 변화'로 일시 출렁일 수 있어 며칠간의 관찰이 필요하며, 이를 위해 train_label_balance를 메타에 남겨 사람이 추이를 볼 수 있게 함.",
+        "commit": "705f6583b6d6eb3af6a17a8678e3ea528f79171e"
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "main_loop.py의 _on_fetch_progress에서 _retrain_stop_loss_guard() 호출을 daemon 스레드로 비동기 실행해 print_lock 점유 시간을 줄임",
+        "role": "execution",
+        "decision": "skipped",
+        "reason": "execution 리포트 스스로 '동시 실행 레이스 가능성'(같은 포트폴리오를 두 가드 스레드가 동시에 읽고 써 마지막 쓰기가 이전 결과를 덮어쓸 수 있음)을 명시했고, synthesizer도 storage 리포트의 실측 임계치 기반 안정성 확인을 근거로 '지금 당장 적용하기보다 run.log에서 락 대기로 인한 실제 지연이 관측된 뒤 재검토'를 권고함 — 효과(락 점유로 인한 지연이 실제로 체감되는지)가 실제 운영 로그를 봐야 판단 가능한 사안이라 이번 회차에는 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "strategies.py MACDStrategy에 min_hist_std_mult(최근 20봉 표준편차 대비 최소 변동폭) 필터를 추가해 macd_momentum의 노이즈성 크로스/과대 confidence를 억제",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "진입(BUY/SELL) 신호 발동 조건 자체를 바꾸는 매매 핵심 판단. 리포트 스스로 '신호 빈도가 줄어 진짜 초기 추세 전환까지 놓칠 수 있고, min_hist_std_mult 자체가 과최적화 위험이 있는 미검증 파라미터'이며 '효과는 반드시 백테스트로 검증해야 한다'고 명시해, 코드 리뷰만으로는 순효과를 판단할 수 없음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "ma_cross_rsi의 SELL 조건(dead_cross and curr_rsi > rsi_sell_min)이 급락 중 RSI가 이미 35 아래로 떨어져 막히는 구조적 차단 문제 (기존 발견, 여전히 미해결)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "청산(SELL) 조건을 바꾸는 매매 핵심 판단이며, 2026-11-16_1718/2026-11-30_1821 등 이전 회차에서도 동일 이유로 반복 보류됨. 실제 급락 빈도/손익 영향은 운영 데이터(trading.db)를 봐야 판단 가능해 이번 회차에도 반영하지 않음 — 변동 없음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "ma_cross_rsi(long_window=26)와 macd_momentum(slow=26)의 공유 기간으로 인한 신호 상관관계 (기존 발견, 여전히 미해결)",
+        "role": "strategy",
+        "decision": "skipped",
+        "reason": "전략 임계값(이동평균/MACD 기간)을 바꾸는 매매 핵심 판단이며, 2026-11-16_1220부터 수십 회차에 걸쳐 동일 이유로 반복 보류됨 — 재백테스트 없이는 순효과를 판단할 수 없어 이번 회차에도 반영하지 않음.",
+        "commit": null
+    },
+    {
+        "timestamp": "2026-12-01_0023",
+        "proposal": "dashboard.py의 /api/data에 main_loop의 _cycle_elapsed_stats(사이클 소요시간 평균/최대)를 노출해 run.log를 직접 열지 않아도 확인 가능하게 함",
+        "role": "storage",
+        "decision": "skipped",
+        "reason": "storage.py/DB 스키마 변경은 없지만 main_loop<->dashboard 두 프로세스 간 메모리 값 공유 방식을 새로 설계해야 하는 범위가 있고, storage 리포트 자체도 '별도로 검토 필요'라고만 밝혀 이번 회차의 확정 제안이 아님. storage.py 자체는 변경 불필요라는 리포트의 결론을 따르고, 대시보드 노출은 더 구체적인 설계안이 나오는 다음 회차 이후로 보류.",
+        "commit": null
     }
 ]
