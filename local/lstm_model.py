@@ -234,7 +234,23 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
     # 기반 롤백(아래)이 자동으로 걸러준다 (analysis_team lstm 리포트
     # 2026-11-29_0318 발견점 #3/구체적 제안).
     opt = torch.optim.Adam(model.parameters(), lr=effective_lr, weight_decay=1e-5)
-    loss_fn = nn.BCEWithLogitsLoss()
+    # 클래스(상승/하락) 라벨 비율을 손실함수가 전혀 보정하지 않으면, 90일
+    # 학습 윈도우가 추세장(상승장/하락장)과 겹쳐 라벨이 55:45, 60:40 식으로
+    # 쏠렸을 때 모델이 실제 피처 신호보다 "다수 클래스를 더 자주 맞히는" 손실
+    # 최적화 지름길을 택해도 val_accuracy는 올라갈 수 있다. pos_weight로
+    # 소수 클래스의 손실 기여도를 다수 클래스만큼 키워 이 쏠림을 보정한다.
+    # N_FEATURES/모델 shape은 바꾸지 않으므로 기존 .pt 체크포인트와 호환되고
+    # 다음 파인튠부터 바로 적용된다 (analysis_team lstm 리포트
+    # 2026-12-01_0023 발견점 #1, 구체적 제안, synthesizer Top3 #3).
+    _n_pos = float((y_train == 1).sum())
+    _n_neg = float((y_train == 0).sum())
+    train_label_balance = (_n_pos / len(y_train)) if len(y_train) else None
+    # 한쪽 클래스가 아예 없는 극단적인 경우(이론상 가능성은 낮음)에는
+    # pos_weight를 1.0으로 둬 기존 동작(무보정)으로 안전하게 폴백한다.
+    pos_weight_value = (_n_neg / _n_pos) if _n_pos > 0 else 1.0
+    loss_fn = nn.BCEWithLogitsLoss(
+        pos_weight=torch.tensor(pos_weight_value, dtype=torch.float32, device=DEVICE)
+    )
 
     X_train_t = torch.from_numpy(X_train).to(DEVICE)
     y_train_t = torch.from_numpy(y_train).to(DEVICE)
@@ -353,6 +369,7 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
             "n_confident_val_samples": n_confident_val_samples,
             "timestamp": timestamp,
             "finetune_chain_length": finetune_chain_length,
+            "train_label_balance": train_label_balance,
         }))
 
         _loaded_models.pop(coin, None)  # 추론 캐시 무효화 (다음 predict_proba가 새 가중치 로드)
@@ -374,6 +391,7 @@ def train_model(coin: str, df: pd.DataFrame, epochs: int = 8, batch_size: int = 
         "prev_val_accuracy": prev_val_acc,
         "prev_val_accuracy_confident": prev_val_acc_confident,
         "finetune_chain_length": finetune_chain_length if should_save else prev_chain_length,
+        "train_label_balance": round(train_label_balance, 4) if train_label_balance is not None else None,
         "epochs": epochs,
         "timestamp": timestamp,
         "data_start": data_start,
