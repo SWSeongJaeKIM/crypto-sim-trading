@@ -718,6 +718,32 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
         log.info(f"오늘 force_full(전체 재수집) 예정 코인: {sorted(_coins_due_today)} "
                  f"— 해당 코인 수집은 평소보다 느릴 수 있음")
 
+    # 위 분산 스케줄은 "6일에 한 번은 반드시 전체 재수집된다"는 전제인데,
+    # PC가 특정 코인의 지정 요일마다 반복적으로 꺼져 있거나, 그날 네트워크
+    # 장애로 force_full이 부분 수집(is_partial=True)으로 끝나 마커가 갱신되지
+    # 않는 상황이 몇 주 이어지면, 그 코인은 계속 오래된 데이터로 LSTM이
+    # 학습될 수 있는데 이를 알리는 로그가 전혀 없었다. 마커가 아예 없는
+    # 코인(최초 실행 등)은 위에서 이미 항상 강제 재수집 대상이라 여기서는
+    # 제외하고, 마커가 "있는데도" 너무 오래됐다면 경고만 남긴다(매매 신호·
+    # 로직과 무관한 순수 관측 코드) — 분산 주기(6일, len(COINS)일)의 2배인
+    # 12일을 임계값으로 잡아 정상적인 분산 스케줄에서는 오탐이 나지 않게
+    # 여유를 둔다 (analysis_team execution 리포트 2026-12-01_1821 구체적
+    # 제안, synthesizer Top3 #2).
+    _STALE_FULL_REFRESH_DAYS = len(COINS) * 2
+    for _coin in COINS:
+        _last_str = last_full_refresh.get(_coin)
+        if _last_str is None:
+            continue
+        try:
+            _days_since = today_ordinal - pd.Timestamp(_last_str).date().toordinal()
+        except Exception as e:
+            log.warning(f"[{_coin}] last_full_refresh.json의 날짜 값({_last_str!r}) 파싱 실패, "
+                        f"staleness 점검 스킵: {e}")
+            continue
+        if _days_since > _STALE_FULL_REFRESH_DAYS:
+            log.warning(f"[{_coin}] 마지막 전체 재수집이 {_days_since}일 전 — "
+                        f"force_full 분산 스케줄이 반복 실패/스킵 중일 수 있음")
+
     def _fetch_one(coin: str, i: int) -> tuple[str, pd.DataFrame | None, bool]:
         if on_progress:
             with print_lock:
