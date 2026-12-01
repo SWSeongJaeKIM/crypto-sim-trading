@@ -4846,5 +4846,101 @@
     "decision": "skipped",
     "reason": "위 밴드폭/시간대 피처 추가와 동일하게 N_FEATURES 변경으로 기존 체크포인트 전량 무효화 + 호출부(main_loop.py) 동시 수정이 필요한 구조 변경 폭이 큰 제안 — 리포트 자체도 '구조 변경 폭이 커서 우선순위는 낮게'라고 명시함.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "idx_trades_reason을 trades(reason) 전체 인덱싱하는 일반 인덱스에서 WHERE reason LIKE '손절%' OR reason LIKE '강제청산%' 조건의 부분 인덱스로 축소",
+    "role": "storage (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "stop_loss_counts_by_coin()/simultaneous_stop_events()가 실제로 쓰는 조건에 해당하지 않는 대다수 trades 행(신호 매수/매도 등)까지 인덱싱해 INSERT 유지비용만 불필요하게 들던 것을 줄이는 단순 DDL 변경 — 트레이딩 로직/스키마 의미에 영향 없음. 다만 적용 중 CREATE INDEX IF NOT EXISTS가 이름만 보고 기존 전체 인덱스를 그대로 두는 문제(사용자 PC의 trading.db에는 반영 안 됨)와, connect()가 스키마 초기화보다 먼저 PRAGMA case_sensitive_like=ON을 켜고 있어 LIKE 조건의 부분 인덱스 CREATE 자체가 'non-deterministic functions prohibited' 에러로 실패해 애플리케이션이 뜨지 못하는 버그를 발견해 함께 수정했다(_ensure_partial_reason_index 마이그레이션 추가 + pragma 적용 순서 변경). 신규 DB/레거시 DB(기존 전체 인덱스 보유) 양쪽에서 storage.connect() 후 부분 인덱스로 존재하는지, 기존 trades 데이터가 보존되는지, EXPLAIN QUERY PLAN이 실제로 이 인덱스를 타는지 스크립트로 검증함.",
+    "commit": "5ab0c31"
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "data_fetcher.py에 코인별 force_full(전체 재수집) 마커가 너무 오래됐는지(분산 주기의 2배, 12일 초과) 감지해 경고 로그를 남기는 staleness 체크 추가",
+    "role": "execution (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "PC가 특정 코인의 지정 요일마다 반복적으로 꺼져 있거나 네트워크 장애로 force_full이 부분수집에 그쳐 마커가 갱신되지 않는 상황이 몇 주 이어져도 이를 알리는 로그가 전혀 없었던 관측 공백을 메우는 순수 로깅 추가 — 신호/매매 로직은 전혀 건드리지 않는다. 마커 없음/날짜 파싱 실패 등 예외 케이스를 분리 처리해 전체 수집 흐름에 영향이 없도록 했고, 정상 분산 범위(0~5일)에서는 경고가 나지 않음과 임계값 경계(12일/13일)를 스크립트로 시뮬레이션해 확인함.",
+    "commit": "a7b73f4"
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "main_loop.py에 거래 1건의 금액이 포트폴리오 총 평가금액(total_value_krw) 대비 차지하는 비율(notional_ratio)을 계산해 임계값(0.15) 초과 시 '고농도 거래' 경고 로그 추가",
+    "role": "risk (synthesizer Top3 #3)",
+    "decision": "applied",
+    "reason": "코인 간 자금 이동이 없는 cumulative 구조에서 슬롯이 커질수록 거래 1건의 절대 KRW 규모도 커지는데, 기존 코인 쏠림 경고는 '거래 후 슬롯 비중'만 사후적으로 보여줄 뿐 '이번 거래 자체'의 집중도는 기록하지 않던 공백을 메우는 순수 관측 추가 — 매매 판단(비율/임계값/손절 기준)은 전혀 바꾸지 않는다. 기존 코인 쏠림 경고와 동일한 1시간 쓰로틀 패턴을 재사용했고, portfolio.py를 직접 불러와 큰 비중 매수가 실제로 임계값을 넘는지 스크립트로 검증함.",
+    "commit": "2a53a74"
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "main_loop.py의 손실 중 추가매수(물타기) 관측을 건수(_losing_addon_buy_counts)뿐 아니라 실제 투입 금액(KRW)도 누적해 1시간 요약 로그/메타에 같이 노출",
+    "role": "risk (synthesizer Top3 #3)",
+    "decision": "applied",
+    "reason": "first_entry_price_krw 고정으로 손절 트리거 %가 밀리는 문제는 이미 해결됐지만, 같은 드로다운 중 BUY가 반복되면 qty가 계속 늘어 손절 시점의 손실 '금액'은 건수와 무관하게 커질 수 있는데 이를 사람이 판단할 근거(금액 규모)가 없던 공백을 메우는 순수 관측 추가 — buy()/apply_buy_signal() 로직 자체는 건드리지 않는다. apply_buy_signal 호출 전후 new_trades 길이 변화로 실제 체결 여부를 확인해(현금 고갈로 buy()가 스킵된 경우 오집계 방지), 최초 진입/하락 중 반복 추가매수/상승 중 매수/현금 고갈 스킵 네 가지 케이스를 portfolio.py 직접 호출로 시뮬레이션해 검증함.",
+    "commit": "2a53a74"
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "BollingerRSIStrategy/MACrossRSIStrategy의 signal()에 거래량 조건(min_volume_ratio 등)을 추가해 저유동성 구간의 오신호를 억제",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입(BUY/SELL) 신호 발동 조건 자체를 바꾸는 매매 핵심 판단이며, 리포트 스스로 저유동성 코인·시간대에서 매매 기회 자체가 줄어 표본이 작아지는 트레이드오프를 명시함. 효과(오신호 감소 vs 기회 손실의 순효과)는 백테스트로만 검증 가능해 코드 리뷰만으로 판단 불가 — 과거 여러 회차(2026-12-01_0617 등)에서도 동일 성격 제안이 같은 이유로 반복 보류됨.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "MACDStrategy.default_params()의 slow(26)를 MACrossRSIStrategy.long_window(26)와 겹치지 않도록 21 전후로 변경(또는 learner.py에서 신호 상관계수 기반 가중치 조정)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "전략 파라미터(이동평균/MACD 기간)를 바꾸는 매매 핵심 판단이며, 교과서 표준값에서 벗어나 기존 백테스트 결과와의 비교도 어려워진다고 리포트가 명시함. 동일 성격의 상관관계 제안이 2026-11-16부터 수십 회차에 걸쳐 재백테스트 없이는 판단 불가하다는 이유로 반복 보류돼 왔음 — 이번 회차도 동일.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "1분봉 전용 파라미터 세트(MACD fast/slow/signal 5/13/4, TrendFollowStrategy.ma_window 20~30 등)를 별도 프로필로 구성해 기존 일봉용 기본값과 A/B 백테스트",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "전략 핵심 파라미터를 바꾸는 제안이며, 리포트 스스로 '과최적화 위험이 있어 실제 운영 데이터로 재검증 전까지는 가설로만 다뤄야 한다'고 명시함 — 코드 반영이 아니라 백테스트 선행이 필요한 과제.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "lstm_model.py의 build_features()에 볼린저 밴드폭(bb_bandwidth)과 시간대 피처(hour_sin/hour_cos)를 FEATURE_COLS에 추가",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES가 바뀌어 기존 저장 가중치(.pt) 전체가 무효화되고 전체 코인 재학습이 강제되는 구조 변경 — '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 어긋남. 과거 여러 회차(2026-11-16, 2026-12-01_1217 등)의 동일 성격 제안도 같은 이유로 반복 skip됨. 효과도 실제 val_accuracy로만 검증 가능해 코드 리뷰만으로 판단 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "build_features(df, btc_df=None)처럼 선택 인자로 BTC 수익률을 받아 알트코인 LSTM 모델에 코인 간 상관관계 피처 추가",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "위 밴드폭/시간대 피처 추가와 동일하게 N_FEATURES 변경으로 기존 체크포인트 전량 무효화 + 호출부(main_loop.py) 동시 수정이 필요한 구조 변경 폭이 큰 제안 — 리포트 자체도 '구조 변경 폭이 커서 우선순위는 낮게'라고 명시함(2026-12-01_1217 회차와 동일 사유로 재스킵).",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "호가 스프레드 피처 추가를 위해 data_fetcher.py(또는 신규 모듈)에 오더북 스냅샷 수집을 먼저 추가",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "lstm_model.py 로직 문제가 아니라 더 상위의 데이터 수집 계층(오더북 폴링)이 선행돼야 하는 구조적 공백이며, API 호출량/저장 용량 증가와 거래소 레이트리밋 영향까지 별도 검토가 필요한 범위가 큰 신규 기능 — 이번 회차의 단일 수정 범위를 넘어서 다음 회차 이후 별도 작업으로 분리.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "main_loop.py의 _on_fetch_progress/_on_page에서 로그 출력만 print_lock으로 감싸고, _retrain_stop_loss_guard() 호출은 락 밖에서 수행하도록 분리해 재학습 중 다른 코인 스레드의 진행률 로그 대기를 줄임",
+    "role": "execution",
+    "decision": "skipped",
+    "reason": "리포트 스스로 '치명적이진 않으며 급하지 않으면 현행 유지해도 무방'이라고 명시함. 또한 print_lock이 '로그 출력 순서 정리' 역할도 겸하고 있어, 가드 호출을 락 밖으로 빼면 가드 로그와 코인별 진행 로그의 출력 순서가 섞일 수 있다는 부작용도 리포트가 지적함 — 애매한 사안은 반영하지 않는다는 기준에 따라 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-01_1821",
+    "proposal": "portfolios/trades/snapshots/slot_values의 '<전략>__reset'/'<전략>__cumulative' 합성키를 (strategy, variant) 복합 PK로 전환",
+    "role": "storage",
+    "decision": "skipped",
+    "reason": "기존 데이터 변환이 필요한 4개 테이블 전체 스키마 마이그레이션으로, '운영 중단이 필요하거나 기존 데이터 변환이 필요한 제안은 제외'한다는 기준에 명확히 해당한다. storage 리포트도 '마이그레이션 비용 대비 이득이 작다는 기존 판단에 동의'하며 지금 당장 하지 말 것을 권고함 — 2026-11-16부터 수십 회차에 걸쳐 동일 사유로 반복 보류돼 온 항목으로 이번 회차도 변동 없음.",
+    "commit": null
   }
 ]
