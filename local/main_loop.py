@@ -1326,6 +1326,7 @@ def _retrain_stop_loss_guard() -> None:
         prices_krw = data_fetcher.fetch_all_latest_prices(timeout=5, retries=2)
     except Exception as e:
         log.warning(f"[재학습 중 손절가드] 현재가 재조회 실패(무시하고 재학습 계속): {e}")
+        _record_db_error("retrain_stop_loss_guard.fetch_prices", e)
         return
     if not prices_krw:
         return  # 전 코인 현재가 조회 실패 — data_fetcher가 이미 코인별로 로그를 남김
@@ -1356,8 +1357,10 @@ def _retrain_stop_loss_guard() -> None:
                     except Exception as e:
                         log.exception(f"[재학습 중 손절가드/{key}] 처리 중 에러(이 포트폴리오만 "
                                        f"건너뜀, 재학습 자체는 계속): {e}")
+                        _record_db_error(f"retrain_stop_loss_guard({key})", e)
     except Exception as e:
         log.warning(f"[재학습 중 손절가드] DB 연결 실패(무시하고 재학습 계속): {e}")
+        _record_db_error("retrain_stop_loss_guard.connect", e)
 
 
 def retrain_lstm() -> bool:
