@@ -1908,7 +1908,13 @@ def api_data():
         # training_coins를 재사용해 함수 내부의 "SELECT DISTINCT coin" 풀스캔을
         # 건너뛴다 (analysis_team storage 리포트 2026-11-23_0017 발견점 #1,
         # synthesizer Top3 #1).
-        prediction_accuracy = storage.prediction_accuracy_by_coin(conn, coins=training_coins)
+        # max_elapsed_sec=120: 정상 사이클(60초)의 2배를 넘겨 뒤늦게 확정된
+        # 예측(LSTM 재학습 등으로 사이클이 멈췄던 구간)은 적중률 집계에서
+        # 제외한다. elapsed_sec이 없는(이 컬럼 추가 전) 과거 행은 그대로
+        # 포함되므로 기존에 쌓인 표본이 갑자기 줄지는 않는다 (analysis_team
+        # storage 리포트 2026-12-01_1217 발견점 #1, synthesizer Top3 #2).
+        prediction_accuracy = storage.prediction_accuracy_by_coin(
+            conn, coins=training_coins, max_elapsed_sec=120)
         # 코인별 손절/강제청산 발생 횟수 — 변동성 큰 코인이 실제로 더 자주
         # 손절에 걸리는지 데이터로 확인하기 위한 참고용 집계. 트레이딩 로직은
         # 건드리지 않는다 (analysis_team risk 리포트 2026-11-22_0517 구체적

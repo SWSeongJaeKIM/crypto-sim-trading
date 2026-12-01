@@ -213,8 +213,20 @@ CREATE TABLE IF NOT EXISTS predictions (
     price_at_prediction REAL NOT NULL,
     resolved INTEGER NOT NULL DEFAULT 0,
     actual_price REAL,
-    correct INTEGER
+    correct INTEGER,
+    resolved_at TEXT,
+    elapsed_sec INTEGER
 );
+-- resolved_at/elapsed_sec: 위 CREATE TABLE IF NOT EXISTS는 이미 predictions
+-- 테이블이 있는 기존 DB(사용자 PC의 trading.db)에는 아무 효과가 없다(SQLite가
+-- "IF NOT EXISTS"를 보고 테이블 생성 자체를 건너뜀) — 그래서 이 두 컬럼은
+-- 바로 아래 _ensure_column()로 별도 ALTER TABLE을 통해 기존 DB에도 추가한다.
+-- resolve_predictions()가 LSTM 재학습 등으로 사이클이 수분~15분 멈춘 뒤
+-- 뒤늦게 확정한 예측까지 "1분 뒤 방향 적중" 지표에 그대로 섞여, 정상 cadence
+-- (1분)로 확정된 건과 구분할 방법이 없었다(analysis_team storage 리포트
+-- 2026-12-01_1217 발견점 #1, synthesizer Top3 #2). nullable로 추가해 기존
+-- 행(과거 확정분)은 NULL로 남고 prediction_accuracy_by_coin()의 기존 집계
+-- 결과에는 영향을 주지 않는다.
 -- (과거 설계 참고용) prediction_accuracy()가 "WHERE resolved=1 [AND coin=?]
 -- ORDER BY predicted_at DESC LIMIT ?"를 실행하던 시절, 기존
 -- idx_predictions_coin(coin, predicted_at DESC)과 idx_predictions_unresolved
@@ -254,6 +266,23 @@ _RETRY_BACKOFF_SEC = 0.3  # 재시도마다 선형으로 늘어남: 0.3, 0.6, 0.
 # is locked" 경합 기회를 늘린다. 같은 DB 파일 기준으로 스키마는 프로세스당
 # 딱 한 번만 적용하면 되므로, 이미 적용했던 경로는 다시 실행하지 않는다.
 _schema_initialized_paths: set[str] = set()
+
+
+def _ensure_column(conn, table: str, column: str, coltype: str) -> None:
+    """이미 존재하는(기존 DB의) 테이블에 nullable 컬럼을 하나 추가한다.
+    CREATE TABLE IF NOT EXISTS는 테이블이 이미 있으면 완전히 no-op이라,
+    사용자 PC에 이미 생성돼 있는 trading.db의 predictions 같은 테이블에는
+    SCHEMA 문자열에 컬럼을 추가하는 것만으로는 반영되지 않는다 — 이 함수가
+    그 간극을 메운다. ALTER TABLE ADD COLUMN은 SQLite에서 기존 행에 영향
+    없이(NULL로 채워짐) 가능하다. 컬럼이 이미 있으면(과거에 한 번 적용됐거나
+    새로 만든 DB라 SCHEMA의 CREATE TABLE에 이미 포함된 경우) "duplicate
+    column name" OperationalError가 나는데, 이건 정상 상태이므로 조용히
+    넘어간다."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
+    except sqlite3.OperationalError as e:
+        if "duplicate column name" not in str(e).lower():
+            raise
 
 
 def _retry_on_locked(fn, *args, **kwargs):
@@ -330,6 +359,13 @@ def connect(db_path: Path | str = DB_PATH, consistent_read: bool = False):
     try:
         if key not in _schema_initialized_paths:
             conn.executescript(SCHEMA)
+            # SCHEMA의 CREATE TABLE IF NOT EXISTS는 이미 predictions 테이블이
+            # 있는 기존 DB에는 새로 추가한 컬럼을 반영하지 못한다 — 위
+            # _ensure_column() 설명 참고. 신규 DB에서는 CREATE TABLE이 이미
+            # 두 컬럼을 포함해서 만들어 두므로 duplicate column name으로
+            # 조용히 스킵된다.
+            _ensure_column(conn, "predictions", "resolved_at", "TEXT")
+            _ensure_column(conn, "predictions", "elapsed_sec", "INTEGER")
             conn.commit()
             _schema_initialized_paths.add(key)
 
@@ -552,7 +588,17 @@ def resolve_predictions(conn, current_prices_krw: dict[str, float], limit: int =
     (analysis_team storage 리포트 2026-11-23_0318 발견점 #1, synthesizer Top3 #1).
     limit으로 한 사이클에 처리할 상한을 두고, predicted_at 오래된 것부터 먼저
     처리해 남은 건 다음 사이클에서 이어서 확정하도록 한다. 평상시(미확정 건이
-    limit 미만)에는 동작이 기존과 동일하다."""
+    limit 미만)에는 동작이 기존과 동일하다.
+
+    resolved_at/elapsed_sec: 정상 cadence(1분 사이클)라면 예측 후 거의 항상
+    바로 다음 사이클에서 확정되지만, LSTM 재학습 중에는 매매 사이클 자체가
+    수분~15분 멈춰 있어 그 직전에 기록된 예측들이 실제로는 훨씬 늦게,
+    더 긴 가격 변동 구간과 비교되어 확정된다. 이 "지연확정" 여부를 사후에
+    구분할 수 있도록 확정 시각과 (확정시각 - predicted_at) 경과초를 함께
+    남긴다 — correct 계산 자체(예측방향 vs 실제방향 비교)는 전혀 바뀌지
+    않고, prediction_accuracy_by_coin()이 선택적으로 걸러낼 수 있는 근거만
+    추가하는 변경이다(analysis_team storage 리포트 2026-12-01_1217
+    발견점 #1, synthesizer Top3 #2)."""
     rows = conn.execute(
         "SELECT * FROM predictions WHERE resolved = 0 ORDER BY predicted_at ASC LIMIT ?",
         (limit,),
@@ -561,6 +607,8 @@ def resolve_predictions(conn, current_prices_krw: dict[str, float], limit: int =
     # executemany로 한 번에 묶어서 실행한다 (가격 피드 지연 등으로 미확정 건이
     # 일시적으로 쌓였을 때 N번 왕복이 생기는 걸 막는다). 결과는 기존과 동일.
     updates = []
+    now_dt = datetime.now(timezone.utc)
+    resolved_at = now_dt.isoformat()
     for r in rows:
         coin = r["coin"]
         if coin not in current_prices_krw:
@@ -570,10 +618,18 @@ def resolve_predictions(conn, current_prices_krw: dict[str, float], limit: int =
             continue  # 가격이 안 바뀐 사이클이면 다음 기회에 확정 (방향 판단 불가)
         actual_direction = "UP" if actual_price > r["price_at_prediction"] else "DOWN"
         correct = 1 if actual_direction == r["predicted_direction"] else 0
-        updates.append((actual_price, correct, r["id"]))
+        try:
+            predicted_dt = datetime.fromisoformat(r["predicted_at"])
+            elapsed_sec = max(0, int((now_dt - predicted_dt).total_seconds()))
+        except (ValueError, TypeError):
+            # predicted_at이 비정상 형식이어도(이론상 발생하지 않아야 하지만)
+            # correct 확정 자체는 막지 않고, 경과시간만 알 수 없는 것으로 남긴다.
+            elapsed_sec = None
+        updates.append((actual_price, correct, resolved_at, elapsed_sec, r["id"]))
     if updates:
         conn.executemany(
-            "UPDATE predictions SET resolved=1, actual_price=?, correct=? WHERE id=?",
+            "UPDATE predictions SET resolved=1, actual_price=?, correct=?, "
+            "resolved_at=?, elapsed_sec=? WHERE id=?",
             updates,
         )
     return len(updates)
@@ -682,8 +738,18 @@ def prune_slot_values(conn, keep_days: int = 90) -> int:
 
 
 def prediction_accuracy_by_coin(conn, limit_per_coin: int = 500, lookback_days: int = 14,
-                                 coins: list[str] | None = None) -> list[dict]:
+                                 coins: list[str] | None = None,
+                                 max_elapsed_sec: int | None = None) -> list[dict]:
     """코인별 적중률 요약(각 항목의 형식: coin/total/correct/accuracy).
+
+    max_elapsed_sec: 지정하면 resolve_predictions()가 기록한 elapsed_sec(확정까지
+    걸린 실제 경과초)이 이 값을 넘는 행(재학습 등으로 사이클이 멈춰 뒤늦게
+    확정된 예측)을 집계에서 제외한다. elapsed_sec이 NULL인 행(이 컬럼을 추가
+    하기 전에 이미 확정됐던 과거 데이터)은 지연 여부를 알 수 없으므로 그대로
+    포함해 기존 데이터의 표본이 갑자기 줄어들지 않게 한다. 기본값 None은 기존
+    동작과 완전히 동일(필터 없음) — 호출부가 명시적으로 넘길 때만 걸러진다
+    (analysis_team storage 리포트 2026-12-01_1217 발견점 #1, synthesizer
+    Top3 #2 제안).
 
     이전에는 "SELECT DISTINCT coin"으로 코인 목록을 가져온 뒤 코인마다
     prediction_accuracy()를 별도 호출(쿼리 1+N회)해서, 코인 수가 늘어나면
@@ -722,20 +788,26 @@ def prediction_accuracy_by_coin(conn, limit_per_coin: int = 500, lookback_days: 
     if not coins:
         return []
     cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).isoformat()
+    params: list = [cutoff]
+    elapsed_filter = ""
+    if max_elapsed_sec is not None:
+        elapsed_filter = "AND (elapsed_sec IS NULL OR elapsed_sec <= ?)"
+        params.append(max_elapsed_sec)
+    params.append(limit_per_coin)
     rows = conn.execute(
-        """
+        f"""
         WITH ranked AS (
             SELECT coin, correct,
                    ROW_NUMBER() OVER (PARTITION BY coin ORDER BY predicted_at DESC) AS rn
             FROM predictions
-            WHERE resolved = 1 AND predicted_at >= ?
+            WHERE resolved = 1 AND predicted_at >= ? {elapsed_filter}
         )
         SELECT coin, COUNT(*) AS total, SUM(correct) AS correct
         FROM ranked
         WHERE rn <= ?
         GROUP BY coin
         """,
-        (cutoff, limit_per_coin),
+        params,
     ).fetchall()
     agg_by_coin = {r["coin"]: (r["total"], r["correct"] or 0) for r in rows}
     out = []
