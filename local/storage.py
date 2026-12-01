@@ -147,12 +147,20 @@ CREATE INDEX IF NOT EXISTS idx_trades_strategy ON trades(strategy, timestamp DES
 -- idx_trades_strategy의 선두 컬럼(strategy)을 못 써서 전체 스캔이 된다.
 -- timestamp 단독 인덱스를 추가해 그 경로가 인덱스로 처리되게 한다.
 CREATE INDEX IF NOT EXISTS idx_trades_timestamp ON trades(timestamp DESC);
--- stop_loss_counts_by_coin()이 "WHERE reason LIKE '손절%' OR reason LIKE
--- '강제청산%'"로 trades를 거르는데, reason 컬럼에는 인덱스가 없어 매 호출마다
--- (dashboard.py 새로고침 시) 전체 스캔이 발생한다. prefix LIKE는 인덱스를 탈 수
--- 있으므로 reason 인덱스를 추가해 거래량이 늘어도 이 경로가 느려지지 않게 한다
+-- stop_loss_counts_by_coin()/simultaneous_stop_events()이 "WHERE reason LIKE
+-- '손절%' OR reason LIKE '강제청산%'"로 trades를 거르는데, reason 컬럼에는
+-- 인덱스가 없어 매 호출마다(dashboard.py 새로고침 시) 전체 스캔이 발생한다.
+-- prefix LIKE는 인덱스를 탈 수 있으므로 reason 인덱스를 추가해 거래량이
+-- 늘어도 이 경로가 느려지지 않게 한다
 -- (analysis_team storage 리포트 2026-11-22_0618 발견점 #1, synthesizer Top3 #1).
-CREATE INDEX IF NOT EXISTS idx_trades_reason ON trades(reason);
+-- 다만 위 두 조회가 실제로 거르는 행은 reason이 '손절%'/'강제청산%'로
+-- 시작하는 경우뿐이고 나머지 대다수(신호 매수/매도 등)는 해당 조건의
+-- WHERE절과 무관하다. 일반 인덱스는 그 무관한 행까지 전부 인덱싱해 INSERT마다
+-- 불필요한 유지비용이 든다 — 두 조회의 WHERE절과 동일한 조건의 부분
+-- 인덱스로 좁혀 플래너가 그대로 활용하면서 인덱스 크기/INSERT 비용만 줄인다
+-- (analysis_team storage 리포트 2026-12-01_1821 발견점 #4, synthesizer Top3 #1).
+CREATE INDEX IF NOT EXISTS idx_trades_reason ON trades(reason)
+    WHERE reason LIKE '손절%' OR reason LIKE '강제청산%';
 CREATE TABLE IF NOT EXISTS snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     strategy TEXT NOT NULL,
@@ -285,6 +293,25 @@ def _ensure_column(conn, table: str, column: str, coltype: str) -> None:
             raise
 
 
+def _ensure_partial_reason_index(conn) -> None:
+    """기존 DB에 WHERE절 없이(trades.reason 전체를 인덱싱하는) 생성된
+    idx_trades_reason을 부분 인덱스로 교체한다. CREATE INDEX IF NOT EXISTS는
+    이름만 보고 이미 있으면 완전히 no-op이라, SCHEMA 문자열에 WHERE절을
+    추가한 것만으로는 사용자 PC에 이미 생성돼 있는 trading.db에는 반영되지
+    않는다 — _ensure_column()과 같은 이유의 간극을 인덱스에 대해 메운다.
+    sqlite_master에서 저장된 정의를 확인해 WHERE절이 없는(과거 버전의 전체
+    인덱스) 경우에만 DROP하고, 바로 뒤이은 executescript(SCHEMA)의
+    CREATE INDEX IF NOT EXISTS가 새 부분 인덱스 정의로 재생성하게 둔다.
+    인덱스는 데이터가 아닌 파생 구조라 DROP+CREATE가 trades 테이블의 행에는
+    전혀 영향을 주지 않는다 (analysis_team storage 리포트 2026-12-01_1821
+    발견점 #4, synthesizer Top3 #1)."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_trades_reason'"
+    ).fetchone()
+    if row is not None and row["sql"] is not None and "WHERE" not in row["sql"].upper():
+        conn.execute("DROP INDEX idx_trades_reason")
+
+
 def _retry_on_locked(fn, *args, **kwargs):
     """fn(*args, **kwargs)을 실행하다가 'database is locked'를 만나면 짧게
     쉬고 재시도. SQLite의 PRAGMA busy_timeout이 1차 방어선이고, 이건 그
@@ -348,16 +375,21 @@ def connect(db_path: Path | str = DB_PATH, consistent_read: bool = False):
     # 리포트 2026-11-21_2320 제안).
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-    # SQLite 기본값(case_sensitive_like=OFF)에서는 prefix LIKE가 idx_trades_reason
-    # 인덱스를 전혀 타지 않고 trades 테이블을 매번 전체 스캔한다(EXPLAIN QUERY PLAN으로
-    # 확인됨, analysis_team storage 리포트 2026-11-22_1518). 이 설정을 켜면
-    # stop_loss_counts_by_coin()의 LIKE가 인덱스를 타게 된다. 이 프로젝트에서 LIKE를
-    # 쓰는 곳은 '손절%'/'강제청산%' 고정 한글 접두어 매칭 2곳뿐이라 대소문자 구분
-    # 여부가 결과에 영향을 주지 않는다 — 새로 대소문자 무시가 필요한 LIKE를
-    # 추가하게 되면 이 pragma와 충돌하는지 먼저 확인할 것.
-    conn.execute("PRAGMA case_sensitive_like=ON")
     try:
         if key not in _schema_initialized_paths:
+            # case_sensitive_like 적용(아래) 이전에 스키마를 먼저 만든다. SQLite는
+            # 한 커넥션에서 PRAGMA case_sensitive_like를 한 번이라도 켜면 그 뒤로는
+            # 내장 LIKE를 그 커넥션에 한해 "비결정적"으로 취급해, idx_trades_reason을
+            # LIKE 조건의 부분 인덱스로 만드는 CREATE INDEX가
+            # "non-deterministic functions prohibited in partial index WHERE clauses"
+            # 에러로 즉시 실패한다(connect() 자체가 깨져 애플리케이션이 뜨지 못함).
+            # 순서를 바꿔 기본 상태(case_sensitive_like=OFF)에서 인덱스를 먼저
+            # 만들면 생성 시점에는 결정적이라 문제가 없고, 이미 만들어진 인덱스는
+            # 이후 같은 커넥션에서 pragma를 켜도 영향받지 않는다 — 조회 시 LIKE가
+            # 인덱스를 타는지는 WHERE절 표현식 일치 여부로 판단되지, 생성 당시의
+            # pragma 상태로 재검증되지 않는다(analysis_team storage 리포트
+            # 2026-12-01_1821 발견점 #4/synthesizer Top3 #1 적용 중 발견된 버그 수정).
+            _ensure_partial_reason_index(conn)
             conn.executescript(SCHEMA)
             # SCHEMA의 CREATE TABLE IF NOT EXISTS는 이미 predictions 테이블이
             # 있는 기존 DB에는 새로 추가한 컬럼을 반영하지 못한다 — 위
@@ -368,6 +400,16 @@ def connect(db_path: Path | str = DB_PATH, consistent_read: bool = False):
             _ensure_column(conn, "predictions", "elapsed_sec", "INTEGER")
             conn.commit()
             _schema_initialized_paths.add(key)
+
+        # SQLite 기본값(case_sensitive_like=OFF)에서는 prefix LIKE가 idx_trades_reason
+        # 인덱스를 전혀 타지 않고 trades 테이블을 매번 전체 스캔한다(EXPLAIN QUERY PLAN으로
+        # 확인됨, analysis_team storage 리포트 2026-11-22_1518). 이 설정을 켜면
+        # stop_loss_counts_by_coin()의 LIKE가 인덱스를 타게 된다. 이 프로젝트에서 LIKE를
+        # 쓰는 곳은 '손절%'/'강제청산%' 고정 한글 접두어 매칭 2곳뿐이라 대소문자 구분
+        # 여부가 결과에 영향을 주지 않는다 — 새로 대소문자 무시가 필요한 LIKE를
+        # 추가하게 되면 이 pragma와 충돌하는지 먼저 확인할 것. 위 스키마 초기화
+        # 블록 "이후"에 켜야 한다(이유는 위 주석 참고).
+        conn.execute("PRAGMA case_sensitive_like=ON")
 
         if consistent_read:
             # dashboard.py의 /api/data처럼 한 요청 안에서 SELECT를 여러 번
