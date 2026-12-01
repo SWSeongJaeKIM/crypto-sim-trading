@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-12-01_0023",
+  "generated_at": "2026-12-01_0617",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_execution.md",
-      "summary": "이전 회차들의 핵심 지적(재학습 중 손절가드의 fetch 단계 보호, 사이클 소요시간 관측, Retry-After 상한 파라미터화)은 모두 반영돼 있고 치명적 결함은 없으나, 그 손절가드 자체가 DB 실패 시 대시보드 경보 체계에서 빠져 있는 점과, 가드 호출이 로그 직렬화 락을 장시간"
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_execution.md",
+      "summary": "예외처리·재시도·사이클 타이밍·로깅은 이미 수십 차례의 analysis_team 리뷰를 거쳐 매우 꼼꼼하게 다뤄져 있으며, 전반적으로 \"이미 잘 되어 있음\"에 해당한다. 다만 페이지네이션 종료 조건 중 한 곳에서 기존에 고친 패턴과 비대칭인 작은 사각지대와, 타임아웃 설계의 이론적 한계"
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_lstm.md",
-      "summary": "피처 구성·모델 구조·파인튠 안전장치는 수십 회차 리뷰를 거쳐 이미 성숙한 상태이며, 이번 회차에서 새로 확인한 지점은 **라벨(상승/하락) 클래스 불균형을 손실함수가 전혀 보정하지 않는다는 것**이고, 기존에 반복 제기된 BTC 동조 피처·파인튠 recency 가중치는 여전히 미적용 "
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_lstm.md",
+      "summary": "pos_weight·dropout·val_accuracy_confident 기반 롤백·finetune_chain_length 리셋 등 과거 분석 결과가 이미 대부분 반영되어 있어 핵심 구조는 안정적이며, 남은 개선 여지는 `bb_pctb` 피처의 아웃라이어 미방지(신규 발견)와 호가/코"
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_risk.md",
-      "summary": "이번 점검 범위(portfolio.py 전체, main_loop.py 매매실행부)에서 이전 risk 리포트(2026-11-30_1821) 이후 실질적인 로직 변경은 없었고(유일한 커밋은 사이클 소요시간 로깅), 담당 관점(집중도/코인간 변동성 격차/reset-cumulative 구조/물"
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_risk.md",
+      "summary": "TRADE_FRACTION 집중 리스크, 코인 간 변동성 격차, 리셋/누적 구조의 보완지표, 물타기성 매수 위험 — 이번 관점 4가지 모두 이미 과거 analysis_team 리포트들(코드 주석에 날짜/발견번호로 명시)을 거쳐 상당 부분 해결·관측 체계가 갖춰져 있어 구조적으로 양호하며"
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_storage.md",
-      "summary": "storage.py는 76회차에 걸친 누적 리뷰로 스키마/인덱스/보관주기/동시성 설계가 이미 성숙한 상태이며, 지난 회차(2026-11-30_1821)가 새로 지적했던 \"긴 쓰기 트랜잭션\" 리스크도 사실은 main_loop.py에 이미 존재하던 관측 장치로 상당 부분 커버되고 있었다는 "
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_storage.md",
+      "summary": "local/storage.py는 이전 76회 이상의 누적 분석 회차를 거쳐 스키마/인덱스/보관주기(prune)/동시성 설계가 이미 성숙한 상태이며, 이번 회차에서 코드만으로 새로 발견한 \"WHERE 없는 전체 스캔\"이나 정합성 결함은 없었다. 유일하게 남아있는 실질적 공백은 직전 회차("
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_strategy.md",
-      "summary": "4개 전략의 핵심 로직은 이전 리뷰들을 거치며 대체로 정돈되어 있으나, `macd_momentum`만 유일하게 신호 발동에 최소 변동폭(노이즈 필터)이 전혀 없어 거래량 바닥/횡보 구간에서 잦은 휩소를 낼 수 있고, 그 와중에 확신도(베팅 크기) 계산 방식이 오히려 노이즈를 \"확신 있는"
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_strategy.md",
+      "summary": "RSI 중립값 처리, 볼린저 밴드 평탄구간 편향, 1분봉 대비 파라미터 재튜닝 필요성 등 핵심 이슈는 이미 이전 리포트(2026-11-16, 2026-11-22_1922, 2026-11-29_0517)에서 발견되어 코드에 주석과 함께 반영되어 있었습니다. 이번 분석에서는 그 외에 아직 "
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-12-01_0023",
-      "path": "analysis_team/reports/2026-12-01_0023_synthesizer.md",
-      "summary": "**1. 재학습 중 손절가드 실패가 DB 에러 경보에서 누락 (execution)**"
+      "timestamp": "2026-12-01_0617",
+      "path": "analysis_team/reports/2026-12-01_0617_synthesizer.md",
+      "summary": "**1. LSTM `bb_pctb` 피처 클리핑 추가 (lstm_model.py:106-107 부근)**"
     }
   }
 }
