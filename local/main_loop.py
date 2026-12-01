@@ -302,6 +302,17 @@ _COIN_CONCENTRATION_WARN_RATIO = 0.4
 _STOP_LOSS_DIST_LOG_INTERVAL_SEC = 3600
 _stop_loss_dist_stats = {"last_logged": None}
 
+# storage.simultaneous_stop_events()는 "같은 전략에서 같은 분에 2개 이상
+# 코인이 동시에 손절/강제청산된" 시장 전체 급락 신호를 이미 집계하고
+# dashboard.py가 쓰고 있었지만, run.log 쪽에는 대응되는 로그가 없어서
+# 대시보드를 그 시점에 보고 있지 않으면 동시손절 발생 자체를 놓칠 수 있었다
+# (analysis_team risk 리포트 2026-12-01_0023 발견점 #1). 새 쿼리/스키마 없이
+# 기존 함수를 그대로 재사용하는 순수 관측용 추가이며, lookback_days=1로 좁혀
+# stop_loss_counts_by_coin(90일)보다 DB 조회 비용을 더 낮춘다. 이 로그는
+# 사람이 보고 판단하라는 관측용일 뿐 자동 매매 중단으로 이어지지 않는다.
+_SIMULTANEOUS_STOP_LOG_INTERVAL_SEC = 3600
+_simultaneous_stop_stats = {"last_logged": None}
+
 # 위 두 관측(코인 쏠림 경고, 코인별 손절 발동 빈도 로깅)은 모두 "관측"만 하고
 # "언제 사람이 개입해 배분/STOP_LOSS_PCT를 재검토해야 하는지" 명시적 기준이
 # 없었다. 코드로 자동 판단/리밸런싱하면 "6개 코인 균등 배분"이라는 단순하고
@@ -1230,6 +1241,28 @@ def run_one_cycle(conn) -> float | None:
             log.info(f"[코인별 손절 분포 관측] 최근 90일 {_sl_breakdown} — 관측용 집계, "
                      f"코인별 손절선/배분 조정 여부는 이 분포를 보고 사람이 판단")
         _stop_loss_dist_stats["last_logged"] = _now_mono_conf
+
+    # 같은 전략에서 같은 분에 2개 이상 코인이 동시에 손절/강제청산된 사례
+    # (시장 전체 급락 신호)도 1시간마다 run.log에 같이 남긴다 — 이미
+    # dashboard.py가 쓰는 storage.simultaneous_stop_events()를 그대로
+    # 재사용하는 순수 관측용 추가라 매매/손절 로직에는 영향 없다
+    # (analysis_team risk 리포트 2026-12-01_0023 발견점 #1, 구체적 제안,
+    # synthesizer Top3 #2).
+    _last_logged_sim = _simultaneous_stop_stats["last_logged"]
+    if _last_logged_sim is None:
+        _simultaneous_stop_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_sim) >= _SIMULTANEOUS_STOP_LOG_INTERVAL_SEC:
+        try:
+            _sim_events = storage.simultaneous_stop_events(conn, lookback_days=1)
+        except Exception:
+            log.warning("동시 손절 관측 조회 실패(무시하고 계속 진행)", exc_info=True)
+            _sim_events = []
+        for _ev in _sim_events:
+            log.warning(
+                f"[동시 손절 관측] 최근 1일 {_ev['strategy']}:{_ev['minute']}에 "
+                f"{_ev['coin_count']}개 코인({_ev['coins']}) 동시 손절/강제청산"
+            )
+        _simultaneous_stop_stats["last_logged"] = _now_mono_conf
 
     # 이미 미실현 손실 중인 포지션에 BUY 신호로 추가매수(물타기)가 얼마나
     # 자주 발생하는지를 1시간마다 run.log + meta로 남기고 집계를 리셋한다
