@@ -1909,6 +1909,26 @@ def main():
                          f"평상시 사이클 {_cycle_elapsed_stats['count']}회 — 평균 {_avg_elapsed:.1f}초, "
                          f"최대 {_cycle_elapsed_stats['max']:.1f}초 (60초 중, 경고 임계치 "
                          f"{CYCLE_ELAPSED_WARN_THRESHOLD_SEC}초)")
+                # 이 관측치가 지금까지 run.log에만 남아, dashboard.py(별도 프로세스 —
+                # trading.db만 읽고 main_loop의 메모리는 공유하지 않는다)에는 전혀
+                # 노출되지 않았다. CYCLE_ELAPSED_STATS_LOG_INTERVAL_SEC(10분)마다
+                # 1행만 UPSERT하는 가벼운 쓰기라 추가 경합은 무시할 수준이고,
+                # confidence_stats(위 set_progress 근처 패턴)와 동일하게 meta
+                # 테이블을 경유해 프로세스 간에 공유한다 (analysis_team storage 리포트
+                # 2026-12-01_0617 발견점 #4, synthesizer Top3 #3). 진단/부가 기능이라
+                # set_progress()와 동일한 원칙으로 실패해도 매매 사이클은 막지 않는다.
+                try:
+                    with storage.connect() as _stats_conn:
+                        storage.set_meta(_stats_conn, "cycle_elapsed_stats", {
+                            "avg_sec": _avg_elapsed,
+                            "max_sec": _cycle_elapsed_stats["max"],
+                            "count": _cycle_elapsed_stats["count"],
+                            "warn_threshold_sec": CYCLE_ELAPSED_WARN_THRESHOLD_SEC,
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        })
+                except Exception:
+                    log.warning("cycle_elapsed_stats meta 저장 실패 — 매매 사이클은 계속 진행",
+                                exc_info=True)
                 _cycle_elapsed_stats["count"] = 0
                 _cycle_elapsed_stats["sum"] = 0.0
                 _cycle_elapsed_stats["max"] = 0.0

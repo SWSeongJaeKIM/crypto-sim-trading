@@ -1775,6 +1775,13 @@ def api_data():
         # (analysis_team risk 리포트 2026-11-29_1818 구체적 제안 #1,
         # synthesizer Top3 #3). 순수 조회만 추가, 매매 판단에는 영향 없음.
         confidence_stats = storage.get_meta(conn, "confidence_stats") or {}
+        # main_loop.py가 10분마다 집계하는 "평상시 사이클 소요시간(평균/최대)" —
+        # 지금까지 run.log에만 남아, 사람이 사이클 지연 추세를 보려면 로그 파일을
+        # 직접 열어야 했다. main_loop와 dashboard는 별도 프로세스라 메모리를
+        # 공유하지 않으므로, main_loop가 같은 meta 테이블에 써둔 값을 그대로
+        # 읽기만 한다 — 순수 조회라 매매 로직에는 영향 없음 (analysis_team
+        # storage/execution 리포트 2026-12-01_0617 발견점 #4, synthesizer Top3 #3).
+        cycle_elapsed_stats = storage.get_meta(conn, "cycle_elapsed_stats") or {}
         prices = meta.get("prices_krw", {})
 
         portfolios = []
@@ -1932,6 +1939,7 @@ def api_data():
                      "db_size_mb": db_size_mb,
                      "last_db_error": last_db_error,
                      "confidence_stats": confidence_stats,
+                     "cycle_elapsed_stats": cycle_elapsed_stats,
                      "lstm_status": lstm_status})
 
 
