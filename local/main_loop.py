@@ -1343,6 +1343,17 @@ def run_one_cycle(conn) -> float | None:
 # 없애는 데 목적이 있다.
 _FETCH_PHASE_GUARD_INTERVAL_SEC = 120
 
+# 데이터 수집 단계뿐 아니라 "코인 하나의 fitting(epoch 루프)" 구간에도 같은
+# 공백이 있다 — _on_epoch 콜백은 set_progress만 호출하고 가드를 부르지
+# 않아서, 한 코인의 학습(8 epoch)이 평소보다 오래 걸리면(CPU 폴백, 메모리
+# 스왑 등) 그 구간 동안은 위 fetch 단계 쓰로틀도, 코인 완료 후 체크(아래
+# retrain_lstm() 본문의 _retrain_stop_loss_guard() 호출)도 적용되지 않는다
+# (analysis_team execution 리포트 2026-12-01_1217 발견점 #1, synthesizer
+# Top3 #1). fetch 단계와 동일하게 "가드 호출은 가볍게 유지"라는 설계를
+# 따르되, 보통 epoch 하나보다는 짧게 돌 수 있도록 fetch 단계보다 약간
+# 촘촘한 간격을 쓴다.
+_EPOCH_PHASE_GUARD_INTERVAL_SEC = 90
+
 
 def _retrain_stop_loss_guard() -> None:
     """재학습 코인별 학습 루프 중간에 호출하는 축소판 손절/강제청산 체크.
@@ -1443,6 +1454,11 @@ def retrain_lstm() -> bool:
         log.warning(f"재학습: {missing} 코인은 이번 슬롯 데이터 수집 자체가 실패해 학습 대상에서 빠짐")
 
     _train_started = time.monotonic()
+    # fetch 단계의 _last_fetch_guard_check와 동일한 패턴 — 코인별 fitting
+    # 구간 동안 손절가드를 마지막으로 돌린 시각을 추적한다. retrain_lstm()
+    # 호출마다(이 for 루프 진입 직전) 새로 초기화되므로 이전 슬롯 값이 남을
+    # 걱정은 없다.
+    _last_epoch_guard_check = time.monotonic()
     for i, (coin, df) in enumerate(history.items(), start=1):
         set_progress("training", f"{coin} 모델 학습 중... ({i}/{len(history)})",
                      current_coin=coin, coin_index=i, coin_total=len(history), train_step="fitting")
@@ -1450,6 +1466,14 @@ def retrain_lstm() -> bool:
         def _on_epoch(_coin, epoch_idx, total_epochs, _i=i):
             set_progress("training", f"{_coin} 모델 학습 중... epoch {epoch_idx}/{total_epochs}",
                          current_coin=_coin, coin_index=_i, coin_total=len(history), train_step="fitting")
+            # _on_fetch_progress와 동일한 이유로, fitting(8 epoch) 구간
+            # 동안에도 손절가드가 공백 없이 돌도록 쓰로틀 호출한다 (위
+            # _EPOCH_PHASE_GUARD_INTERVAL_SEC 설명 참고).
+            nonlocal _last_epoch_guard_check
+            _now_mono_epoch = time.monotonic()
+            if _now_mono_epoch - _last_epoch_guard_check >= _EPOCH_PHASE_GUARD_INTERVAL_SEC:
+                _last_epoch_guard_check = _now_mono_epoch
+                _retrain_stop_loss_guard()
 
         try:
             chain_length = lstm_model.get_finetune_chain_length(coin)
