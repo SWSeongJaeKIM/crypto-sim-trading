@@ -5110,5 +5110,77 @@
     "decision": "skipped",
     "reason": "청산/재진입 조건을 바꾸는 매매 핵심 로직 변경이며, strategy 리포트가 '실제 운영 데이터(거래내역, 손익)로 검증해야 효과를 확정할 수 있다'고 명시. 또한 리포트 자체가 이번 회차엔 코드 수정 대신 보류를 권장함.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "lstm_model.py build_features()의 ret 피처(93행)에 vol_chg/bb_pctb와 동일 패턴으로 이상치 클리핑(±5%) 추가",
+    "role": "lstm (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "명백한 구조적 일관성 보강(이미 다른 두 피처에 적용된 클리핑이 가장 핵심 피처에만 빠져 있던 공백 수정)이며, 매매 판단(진입/청산 조건, 베팅 비율, 손절 기준)을 전혀 바꾸지 않음. N_FEATURES/피처 순서 불변이라 기존 .pt 체크포인트와 호환되고 재학습도 불필요해 기존 동작을 깨뜨릴 위험이 낮음. next_ret(학습 라벨)이 build_features()와 무관하게 raw close로 별도 계산됨을 코드로 확인했고, 스텁 torch 환경에서 인위적 플래시 스파이크를 섞어 클리핑이 의도대로 동작(출력 범위 [-0.05,0.05], 피처 차원 불변)함을 시뮬레이션으로 검증해 효과를 코드 리뷰만으로 명백히 확인 가능했음.",
+    "commit": "a17eca34f7d7cf3a77b0d5529e64fdbb41d02504"
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "main_loop.py: 재학습 중 _retrain_stop_loss_guard() 발동 횟수를 세션 단위로 집계해 retrain_lstm() 종료 로그에 추가",
+    "role": "execution (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "신호 계산(BUY/SELL)/거래 집계/손절 판단 로직은 전혀 건드리지 않는 순수 로깅 추가. _retrain_stop_loss_guard()가 None 대신 발동 건수(int)를 반환하도록 바꿨고 유일한 호출부(main_loop.py 내부 3곳)도 함께 수정해 외부 호환성 문제가 없음을 grep으로 확인. 모든 반환 경로가 int를 반환하는지 정적 분석으로, 세 호출 지점의 누적 합산 로직은 별도 스크립트 시뮬레이션으로 검증해 효과(재학습 중 실제 손절 발동 빈도를 운영 로그에 남김)를 코드 리뷰만으로 명백히 확인 가능했음.",
+    "commit": "bdd96cb9e95d5f08741c43a356adc8f6823b4afc"
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "main_loop.py: losing_addon_buy_stats 메타에 by_strategy_coin_krw(절대 금액)와 나란히 by_strategy_coin_ratio(최신 total_value 대비 비율) 필드 추가",
+    "role": "risk (synthesizer Top3 #3-b)",
+    "decision": "applied",
+    "reason": "buy()/apply_buy_signal() 등 매매 판단 로직은 전혀 건드리지 않는 순수 관측 추가. notional_ratio와 동일한 0-나누기 가드 패턴을 재사용했고, storage.set_meta()가 스키마 없는 JSON blob이라 새 필드 추가가 기존 리더에 영향이 없으며 dashboard.py도 이 메타 키를 읽지 않음을 grep으로 확인. 비율 계산(0 total_value 가드 포함) 로직을 별도 스크립트로 시뮬레이션해 의도대로 동작함을 검증해 효과를 코드 리뷰만으로 명백히 확인 가능했음.",
+    "commit": "cf742ba6104ff654a0e2204840f3dca1c787228a"
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "learner.py에 ma_cross_rsi/macd_momentum처럼 기간이 겹치는 추세추종 전략 간 BUY/SELL 신호 일치율을 기록하는 지표 추가",
+    "role": "strategy (synthesizer Top3 #3-a)",
+    "decision": "skipped",
+    "reason": "제안이 가리키는 learner.py(및 engine.py)는 README.md 기준 'Claude Artifact DB + 스케줄 세션' 기반의 별도 구형 아키텍처 모듈로, 과제 설명이 '사용자 PC에서 상시 실행되는 실제 트레이딩 코드'로 명시한 local/ 세트(main_loop.py 등)에는 포함되지 않는다. local/main_loop.py는 learner.py를 import하지 않고 strategies.py의 ALL_STRATEGIES를 직접 호출해 신호를 계산하므로(grep으로 확인), local/learner.py(루트와 동일 사본)에 지표를 추가해도 실제로 상시 실행되는 신호 계산 경로에서는 전혀 관측되지 않아 '관측 추가'라는 제안의 목적 자체가 성립하지 않는다. 올바른 반영 위치(local/main_loop.py의 실제 신호 계산 루프)는 제안이 명시한 범위를 벗어난 설계 판단이 필요해, 이번 회차에는 반영하지 않고 다음에 사람이 '어느 모듈/경로에 추가할지'부터 직접 판단하도록 남긴다.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "retrain_lstm() 호출을 별도 스레드로 분리해 재학습 중에도 매매 사이클이 계속 돌게 함 (근본 해법, 이미 1차 완화책 적용됨)",
+    "role": "execution",
+    "decision": "skipped",
+    "reason": "직전 여러 회차(2026-11-29_1221 등)와 동일 사유로 재보류: 모델 파일(models/*.pt) 동시 읽기/쓰기 경쟁 상태를 새로 들일 위험이 있고, 상시 실행 중인 main_loop.py의 제어 흐름 자체를 바꾸는 구조 변경이라 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 부합하지 않음. execution 리포트 자신도 '코드 구조상 더 손볼 부분은 아니고, 실제 영향도는 운영 데이터를 봐야 판단 가능'이라고 명시.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "TRADES_ROW_COUNT_WARN_THRESHOLD/_NEAR_CAP_ACTION_RATIO/_COIN_CONCENTRATION_WARN_RATIO 등 임계값 재검토, retrain_now.py 수동 실행 시 메모리 last_retrain_at 미갱신(경미)",
+    "role": "execution",
+    "decision": "skipped",
+    "reason": "execution 리포트 자신이 '코드 변경 불필요, 실제 운영 로그(확신도 분포, 코인 쏠림, trades_row_count 추이)를 집계해 사람이 임계값 재검토 여부만 판단하면 됨'이라고 명시. retrain_now.py 건도 리포트가 '실질적 악영향 없음, 참고용으로만 남김'이라고 밝혀 코드 변경 대상이 아님.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "물타기성 추가매수 하드캡 부재, 거래 1건 notional 하드캡 부재, reset 7일 윈도 전략별 비동기화 — 지속 미해결 known issue 상태 확인",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "직전 여러 회차와 동일 사유로 재보류: 세 건 모두 매매 핵심 판단(베팅 비율/거래 규모/리셋 기준 시점)을 바꾸는 변경이며, risk 리포트 스스로 '물타기 하드캡을 지금 성급히 걸면 의도된 분할매수(DCA)와 확신도 비례 베팅이라는 설계 의도까지 막혀 전략 간 공정 비교가 깨질 수 있어 실 운영 데이터로 손실 금액/빈도 분포를 먼저 확인한 뒤 결정하는 현재 보류 방침이 합리적'이라고 명시. 이번 회차는 상태 확인만 하고 코드 변경 없이 보류 유지.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "strategies.py macd_momentum의 slow=26을 21로 변경해 ma_cross_rsi의 long_window=26과 기간이 겹치지 않게 분리 (전략 간 상관관계 완화)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "전략 임계값(이동평균 기간)을 바꾸는 매매 핵심 판단. strategy 리포트 자신이 '반드시 재백테스트가 필요하다'고 명시했고, 리포트의 구체적 제안에서도 '지금 당장 바꾸기보다 신호 일치율 모니터링 지표 추가부터 권장'한다고 우선순위를 낮춰 제시함. 실제 운영 데이터(거래내역) 없이는 순효과 판단 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1218",
+    "proposal": "Strategy 베이스 클래스에 공통 거래량(volume) 가드 추가해 저유동성 구간 신호를 HOLD로 억제 (signal()/signal_series() 양쪽에 적용)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "4개 조건식 전략 전부의 진입 조건을 바꾸는 매매 핵심 판단. strategy 리포트가 '신호 빈도가 더 줄어 스캘핑 기회 자체가 감소할 수 있고, 업비트 1분봉 거래량 데이터 품질(0 거래량 봉, 비정상 스파이크)에 따라 가드 로직 자체가 새로운 버그원이 될 수 있어 별도 검증이 필요하다'는 트레이드오프를 명시 — 코드 리뷰만으로 순효과 검증 불가.",
+    "commit": null
   }
 ]
