@@ -5030,5 +5030,85 @@
     "decision": "skipped",
     "reason": "lstm 리포트 스스로 '실제 효과(확신 구간 정확도 변화)는 실거래 재학습 로그(val_accuracy_confident 추이)를 봐야 판단 가능'하다고 명시했고, 단기 노이즈 과민 반응 시 PROB_BUY_MIN/PROB_SELL_MAX 재튜닝까지 필요할 수 있어 매매 임계값에 연쇄 영향을 주는 변경 — 운영 데이터 없이 반영 보류.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "손실 중 추가매수(물타기) 시 fraction을 MIN_TRADE_FRACTION으로 축소 (main_loop.py 1079~1102행, apply_buy_signal 호출부)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "synthesizer는 1순위로 꼽았으나, 매매 핵심 판단(베팅 비율)을 바꾸는 변경이고 risk 리포트 자신이 '이 항목이 실제 손익에 미치는 영향(물타기 빈도/금액)은 운영 데이터(trading.db 거래내역)를 봐야 판단 가능하며 이번 분석은 코드 구조만으로 가능성을 확인한 것'이라고 명시함. 코드 리뷰만으로 효과가 명백히 검증 가능한 경우가 아니므로 판단 기준에 따라 반영 보류. 직전 회차(2026-12-02_0021)에도 같은 이유로 보류된 사안으로, 다음에 trading.db 기반 손실 분포를 사람이 직접 검토한 뒤 결정 권장.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "거래 1건 집중도(notional)에 대해 경고만 남기던 것을 사전 캡(_TRADE_NOTIONAL_WARN_RATIO=0.15 기준으로 fraction 축소)으로 전환 (main_loop.py 1067~1071행 근처, 호출 순서 조정 필요)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "매매 핵심 판단(거래 규모)을 바꾸는 변경이며 risk 리포트가 '실제 손익에 미치는 영향(집중 거래 발생 빈도)은 운영 데이터를 봐야 판단 가능'이라고 명시. 또한 기존 신호 적용 순서(체결 후 계산 → 사전 캡)를 바꿔야 해 구현 범위가 한 줄 수준이 아니고, 0.15라는 새 임계값도 코드 리뷰만으로 적정성 검증 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "전략별 reset_started_at 대신 전역 'reset epoch' 메타 1개로 통일해 7일 리셋 윈도 시작 시점을 정렬 (main_loop.py 543~604행)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "직전 회차(2026-12-02_0021)와 동일 사유로 재보류: 이미 운영 중인 reset 포트폴리오들의 리셋 기준 시점을 바꾸는 구조 변경이라 기존 비교 데이터 연속성에 영향을 줄 수 있어 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 비춰 보수적으로 제외. 사람이 직접 메타 마이그레이션 방식을 판단한 뒤 반영 권장.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "retrain_now.py 상단에 main_loop.py 자동 재학습과 동시 실행 시 캐시 CSV/last_full_refresh.json 경합 위험을 알리는 안내 문구 추가",
+    "role": "execution",
+    "decision": "applied",
+    "reason": "synthesizer 2순위 채택: fcntl.flock 도입(execution 리포트의 대안 1)은 '언제든 따로 실행 가능'하다는 기존 사용성을 깨고 구현/유지보수 비용이 상대적으로 큰 반면, docstring 안내 문구 추가는 동작 변경 없이 리스크 거의 0으로 동일한 혼란을 줄일 수 있어 더 가벼운 대안을 선택. 버그 수정이 아니라 기존 동작을 바꾸지 않는 문서 보강이라 판단 기준 2/3(구조 개선·저위험)을 만족.",
+    "commit": "4ffbc80"
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "FEATURE_COLS에 bb_bandwidth((upper-lower)/mid) 피처 추가 (lstm_model.py 106~107행, 84행)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "synthesizer 3순위였으나, N_FEATURES 변경으로 전체 코인 기존 .pt 체크포인트가 비호환돼 강제 전체 재학습이 필요하고 일시적 정확도 하락→VAL_ACC_ROLLBACK_THRESHOLD 롤백 가능성이 있어 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 부합하지 않음. lstm 리포트 자신도 '실제 효과(확신 구간 정확도·실손익 변화)는 운영 데이터를 봐야 판단 가능 — 코드 분석만으로는 결론 내릴 수 없다'고 명시해 반영 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "hour_sin/hour_cos(시간대) 피처 2개 추가 (lstm_model.py build_features)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "bb_bandwidth와 동일한 사유(N_FEATURES 변경에 따른 강제 전체 재학습·일시적 정확도 하락 위험, 효과는 운영 데이터 기반 검증 필요)로 반영 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "알트코인 모델에 btc_ret(동시간대 BTC 수익률) 피처를 선택 인자로 추가 (build_features(df, btc_ret=None), main_loop.py 호출부 변경 필요)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "직전 회차(2026-12-02_0021)와 동일 사유로 재보류: N_FEATURES 변경에 따른 전체 코인 재초기화 학습·finetune_chain_length 이력 리셋이 강제되는 구조 변경이며, 호출부(main_loop.py) 변경 범위도 더 큼.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "train_model 손실 계산에 시간 기반 샘플 가중치(지수 감쇠)를 추가해 90일 윈도우 내 최신 데이터 비중 확대",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "lstm 리포트 스스로 '실제 효과는 val_accuracy_confident 추이나 trading.db 등 실제 운영 데이터를 봐야 판단 가능'하다고 명시. 단기 노이즈 과민 반응 시 PROB_BUY_MIN/PROB_SELL_MAX 재튜닝까지 필요할 수 있어 매매 임계값에 연쇄 영향을 주는 변경이라 운영 데이터 없이는 반영 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "BollingerRSIStrategy에 장기추세 필터(trend_filter_window=100, 하락추세 중이면 BUY 보류) 추가 (strategies.py 214~251행)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입 조건 자체를 바꾸는 매매 핵심 로직 변경. strategy 리포트가 스스로 '백테스트로 검증 권장(코드 변경 전 가설 단계)'이라 명시하고, 실제 효과는 '운영 데이터를 봐야 판단 가능'하다고 밝힘 — 코드 리뷰만으로 검증 불가능한 전형적 사례.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0618",
+    "proposal": "MACDStrategy에 N바(예: 5분) 쿨다운 로직 추가해 히스토그램 부호전환 whipsaw 완화 (strategies.py 327~333행, main_loop.py 신호 추적 필요)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "청산/재진입 조건을 바꾸는 매매 핵심 로직 변경이며, strategy 리포트가 '실제 운영 데이터(거래내역, 손익)로 검증해야 효과를 확정할 수 있다'고 명시. 또한 리포트 자체가 이번 회차엔 코드 수정 대신 보류를 권장함.",
+    "commit": null
   }
 ]
