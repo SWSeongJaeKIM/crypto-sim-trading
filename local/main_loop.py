@@ -109,6 +109,12 @@ PRUNE_ELAPSED_WARN_THRESHOLD_SEC = 30
 # 추후 운영 로그를 보고 조정 가능하다 (analysis_team storage 리포트
 # 2026-11-30_0020 발견점 #1, synthesizer Top3 #1).
 TRADES_ROW_COUNT_WARN_THRESHOLD = 1_000_000
+# 위 경고가 처음 뜨는 시점에 바로 움직일 수 있도록, 검토할 선택지를 미리
+# 한 줄로 남겨둔다(코드 동작 변경 없음, 순수 운영 메모) — 아카이브 테이블로
+# 분리 vs 오래된 trades를 CSV로 내보낸 뒤 삭제 vs 지금처럼 경고만 하고 유지,
+# 셋 중 무엇을 택할지는 그 시점의 실제 체결 빈도/디스크 여유를 보고 사람이
+# 판단한다 (analysis_team storage 리포트 2026-12-02_0021 구체적 제안,
+# synthesizer Top3 #3).
 # "영구 이어학습(finetune=True 기본값)" 구조에서는 전체 재학습(finetune=False)이
 # 자동으로 트리거되지 않아, 연속 파인튠이 계속 누적되면 가중치가 특정 구간
 # 패턴에 고착될 위험이 있다 — lstm_model.py가 이미 meta.json에
