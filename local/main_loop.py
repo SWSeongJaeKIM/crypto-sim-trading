@@ -1460,10 +1460,20 @@ _FETCH_PHASE_GUARD_INTERVAL_SEC = 120
 _EPOCH_PHASE_GUARD_INTERVAL_SEC = 90
 
 
-def _retrain_stop_loss_guard() -> None:
+def _retrain_stop_loss_guard() -> int:
     """재학습 코인별 학습 루프 중간에 호출하는 축소판 손절/강제청산 체크.
     run_one_cycle()의 신호 계산/거래 집계 등은 전혀 하지 않고, 모든 전략x모드
-    포트폴리오에 대해 지금 들고 있는 포지션의 손절선 이탈 여부만 본다."""
+    포트폴리오에 대해 지금 들고 있는 포지션의 손절선 이탈 여부만 본다.
+
+    반환값은 이번 호출에서 실제로 손절/강제청산이 발동한 (전략, 모드, 코인)
+    건수다 — retrain_lstm()이 재학습 세션 전체에 걸쳐 이 값을 누적해, "재학습
+    중 신호 계산이 멈춰 있는 동안 실제로 손절가드가 몇 번 발동했는지"를
+    운영 로그로 남길 수 있게 한다 (analysis_team execution 리포트
+    2026-12-02_1218 구체적 제안, synthesizer Top3 #2). 신호 계산/거래 집계
+    로직은 전혀 건드리지 않는 순수 관측 추가라 기존 호출부(아래
+    retrain_lstm() 3곳)는 반환값을 무시해도(옛 None 반환과 동일하게
+    취급) 동작에 영향이 없다."""
+    triggered_count = 0
     try:
         # 기본 timeout/retries(10/3) 대신 완화된 값을 준다 — 이 가드는 "보조적
         # 선택적 체크"라 일시적 네트워크 지연에 조금 더 취약해져 "이번엔 체크
@@ -1476,9 +1486,9 @@ def _retrain_stop_loss_guard() -> None:
     except Exception as e:
         log.warning(f"[재학습 중 손절가드] 현재가 재조회 실패(무시하고 재학습 계속): {e}")
         _record_db_error("retrain_stop_loss_guard.fetch_prices", e)
-        return
+        return triggered_count
     if not prices_krw:
-        return  # 전 코인 현재가 조회 실패 — data_fetcher가 이미 코인별로 로그를 남김
+        return triggered_count  # 전 코인 현재가 조회 실패 — data_fetcher가 이미 코인별로 로그를 남김
     now = datetime.now(timezone.utc).isoformat()
     try:
         with storage.connect() as conn:
@@ -1497,6 +1507,7 @@ def _retrain_stop_loss_guard() -> None:
                             stop_reason = pf.check_stop_loss_and_liquidation(coin, price)
                             if stop_reason:
                                 triggered = True
+                                triggered_count += 1
                                 log.warning(f"[재학습 중 손절가드/{key}] {stop_reason}")
                         if triggered:
                             storage.set_portfolio(conn, key, pf.to_doc(), now)
@@ -1510,6 +1521,7 @@ def _retrain_stop_loss_guard() -> None:
     except Exception as e:
         log.warning(f"[재학습 중 손절가드] DB 연결 실패(무시하고 재학습 계속): {e}")
         _record_db_error("retrain_stop_loss_guard.connect", e)
+    return triggered_count
 
 
 def retrain_lstm() -> bool:
@@ -1528,6 +1540,15 @@ def retrain_lstm() -> bool:
     # 참고). retrain_lstm() 호출마다 새로 초기화되므로 이전 슬롯의 값이
     # 남아 있을 걱정은 없다.
     _last_fetch_guard_check = time.monotonic()
+    # 이번 재학습 세션(호출 1회) 동안 _retrain_stop_loss_guard()가 실제로
+    # 손절/강제청산을 발동시킨 누적 건수. 신호 계산(BUY/SELL)이 재학습 내내
+    # 멈춰 있는 구조적 공백(위 1417행 근처 설명)이 실제로 얼마나 위험한지
+    # 판단할 운영 데이터가 지금까지 없었는데, 가드 자체는 이미 세 지점(fetch
+    # 단계/epoch 단계/코인 완료 시점)에서 호출되고 있었으니 그 반환값만
+    # 모아서 세션 종료 로그에 남긴다 — 신호 계산/거래 집계 로직은 전혀
+    # 건드리지 않는 순수 관측 추가다 (analysis_team execution 리포트
+    # 2026-12-02_1218 구체적 제안, synthesizer Top3 #2).
+    _retrain_guard_trigger_count = 0
 
     def _on_fetch_progress(coin, i, total):
         set_progress("training", f"{coin} 데이터 수집 중... ({i}/{total})",
@@ -1536,11 +1557,11 @@ def retrain_lstm() -> bool:
         # 스레드 간 print_lock으로 직렬화해주므로(여러 코인이 동시에 수집
         # 중이어도 on_progress는 한 번에 한 스레드만 실행), 추가 락 없이 아래
         # nonlocal 변수를 안전하게 읽고 쓸 수 있다.
-        nonlocal _last_fetch_guard_check
+        nonlocal _last_fetch_guard_check, _retrain_guard_trigger_count
         _now_mono_fetch = time.monotonic()
         if _now_mono_fetch - _last_fetch_guard_check >= _FETCH_PHASE_GUARD_INTERVAL_SEC:
             _last_fetch_guard_check = _now_mono_fetch
-            _retrain_stop_loss_guard()
+            _retrain_guard_trigger_count += _retrain_stop_loss_guard()
 
     # fetch 단계와 train 단계 소요시간을 각각 남긴다. 기존에는 호출부(main()의
     # retrain_lstm() 주변)에서 전체 묶음 소요시간만 로그로 남겨, "사이클이 느려진
@@ -1574,11 +1595,11 @@ def retrain_lstm() -> bool:
             # _on_fetch_progress와 동일한 이유로, fitting(8 epoch) 구간
             # 동안에도 손절가드가 공백 없이 돌도록 쓰로틀 호출한다 (위
             # _EPOCH_PHASE_GUARD_INTERVAL_SEC 설명 참고).
-            nonlocal _last_epoch_guard_check
+            nonlocal _last_epoch_guard_check, _retrain_guard_trigger_count
             _now_mono_epoch = time.monotonic()
             if _now_mono_epoch - _last_epoch_guard_check >= _EPOCH_PHASE_GUARD_INTERVAL_SEC:
                 _last_epoch_guard_check = _now_mono_epoch
-                _retrain_stop_loss_guard()
+                _retrain_guard_trigger_count += _retrain_stop_loss_guard()
 
         try:
             chain_length = lstm_model.get_finetune_chain_length(coin)
@@ -1621,7 +1642,7 @@ def retrain_lstm() -> bool:
         # 이 코인 학습이 막 끝난 시점에 전체 포트폴리오의 손절/강제청산만
         # 가볍게 재확인한다 (위 _retrain_stop_loss_guard 설명 참고) — 재학습
         # 나머지 코인 처리는 이 호출과 무관하게 계속된다.
-        _retrain_stop_loss_guard()
+        _retrain_guard_trigger_count += _retrain_stop_loss_guard()
         # 학습할 때마다 누적 기록 (덮어쓰지 않음) — 대시보드에서 정확도 추이를 보기 위함
         # 이 코인 학습이 막 끝난 짧은 순간에만 connect해서 바로 commit+close.
         # add_model_training() 저장 자체에도 try/except를 둔다 — 코인별 학습(위
@@ -1702,6 +1723,13 @@ def retrain_lstm() -> bool:
     else:
         log.warning("이번 재학습 슬롯에서 코인이 전부 학습 실패 — last_lstm_train 메타를 갱신하지 않고 다음 사이클에 재시도합니다.")
     log.info(f"LSTM 재학습: 학습(fitting) 단계 {time.monotonic() - _train_started:.1f}초")
+    # 재학습 중 신호 계산이 멈춰 있는 동안(위 1417행 근처 구조적 공백 설명)
+    # 축소판 손절가드가 이번 세션에서 실제로 몇 번 발동했는지 한 줄로 남긴다
+    # — 다음 analysis_team 회차부터 이 숫자를 운영 로그로 누적해, 재학습
+    # 블로킹이 실제로 손절 타이밍에 영향을 줬는지 사람이 판단할 근거가
+    # 생긴다 (analysis_team execution 리포트 2026-12-02_1218 구체적 제안,
+    # synthesizer Top3 #2).
+    log.info(f"LSTM 재학습: 재학습 중 손절가드 발동 {_retrain_guard_trigger_count}건")
     set_progress("idle", "학습 완료, 대기 중")
     return any_trained
 
