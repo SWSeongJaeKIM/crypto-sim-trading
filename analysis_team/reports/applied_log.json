@@ -4942,5 +4942,93 @@
     "decision": "skipped",
     "reason": "기존 데이터 변환이 필요한 4개 테이블 전체 스키마 마이그레이션으로, '운영 중단이 필요하거나 기존 데이터 변환이 필요한 제안은 제외'한다는 기준에 명확히 해당한다. storage 리포트도 '마이그레이션 비용 대비 이득이 작다는 기존 판단에 동의'하며 지금 당장 하지 말 것을 권고함 — 2026-11-16부터 수십 회차에 걸쳐 동일 사유로 반복 보류돼 온 항목으로 이번 회차도 변동 없음.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "_warned_insufficient_bars를 set(영구 1회 경고)에서 dict(마지막 경고 시각)로 바꾸고, 복구(len(df) >= min_bars()) 시 키를 pop해 다음 결손 시 즉시 재경고하도록 수정 (main_loop.py 961~968행)",
+    "role": "execution",
+    "decision": "applied",
+    "reason": "매매 판단 로직을 전혀 건드리지 않는 순수 로깅 변경이고, 다른 쓰로틀(_warned_stale_candle 등)과 동일한 기존 패턴을 그대로 재사용하는 구조 개선/버그 수정이라 반영 기준을 충족함.",
+    "commit": "50421f3"
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "_warned_trade_notional 쓰로틀 간격 비교에서 _COIN_CONCENTRATION_LOG_INTERVAL_SEC를 재사용하던 것을 전용 _TRADE_NOTIONAL_LOG_INTERVAL_SEC 상수로 분리 (main_loop.py 302~303행, 1181행)",
+    "role": "execution",
+    "decision": "applied",
+    "reason": "두 경고가 서로 다른 지표인데 상수를 공유해 한쪽 간격 조정이 다른 쪽에 의도치 않게 영향을 주는 숨은 결합을 제거하는 순수 로깅/구조 변경 — 매매 로직 영향 없음.",
+    "commit": "bd3ed96"
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "TRADES_ROW_COUNT_WARN_THRESHOLD 초과 시 검토할 선택지(아카이브 테이블 분리/CSV 내보낸 뒤 삭제/유지)를 main_loop.py 100~111행 주석 근처에 한 줄 메모로 추가",
+    "role": "storage",
+    "decision": "applied",
+    "reason": "코드 동작 변경이 전혀 없는 주석/운영 메모 추가로 리스크가 없고, 향후 사람이 판단할 시점의 선택지를 미리 정리해두는 보험성 개선이라 반영.",
+    "commit": "6dde196"
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "손실 중 추가매수(_is_losing_addon=True) 시 fraction을 min(fraction, MIN_TRADE_FRACTION)으로 낮춰 apply_buy_signal 호출에 반영 (main_loop.py 1056~1079행, synthesizer 1순위)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "베팅 비율(fraction)을 직접 바꾸는 매매 핵심 판단 변경이다. risk 리포트 자신이 '실제로 이 경로들이 손익에 얼마나 영향을 주는지는 운영 데이터(거래내역, 손실 규모 분포)를 봐야 판단 가능'하다고 명시했고, 구현이 간단하다는 점만으로는 효과가 코드 리뷰만으로 명백히 검증된다고 보기 어려워 반영 기준의 '실제 운영 데이터를 봐야 판단 가능한 제안은 반영하지 않는다'에 해당함. 다음 회차 이후 사람이 직접 판단 권장.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "_TRADE_NOTIONAL_WARN_RATIO 로그 전용 경고를 실제 거래 fraction을 그 비율로 축소하는 하드캡으로 전환 (main_loop.py 302~303행, 1044~1081행 구간)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "거래 1건의 베팅 규모(fraction)를 직접 제한하는 매매 핵심 판단 변경이며, risk 리포트도 '새 임계값 자체가 또 다른 임의 파라미터가 됨'을 트레이드오프로 지적함. 효과(수익률에 미치는 영향)는 운영 데이터 없이 코드 리뷰만으로 검증 불가능해 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "전략별 created_at 대신 전역 'reset epoch' 메타 1개로 통일해 7일 리셋 윈도 시작 시점을 정렬 (main_loop.py load_or_new_portfolio, 519~563행)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "이미 운영 중인 reset 포트폴리오들의 리셋 기준 시점을 바꾸는 구조 변경으로, 기존 전략별 reset_started_at 메타와 호환성/기존 비교 데이터 연속성에 영향을 줄 수 있어 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 비춰 보수적으로 보류. 사람이 직접 메타 마이그레이션 방식을 판단한 뒤 반영 권장.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "4개 전략의 signal/signal_series에 거래량 비율 필터(vol_ratio < 0.3이면 HOLD로 강등 또는 확신도 0에 가깝게)를 추가 (strategies.py 236~251행, 328~333행 등)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입/청산 신호 판단 자체를 바꾸는 매매 핵심 로직 변경이며, strategy 리포트 스스로 신호 빈도 감소로 인한 learner.py 학습 샘플 감소라는 트레이드오프를 언급하고 '신호 빈도 감소 영향은 백테스트로 확인 필요'가 전제된 제안이라 코드 리뷰만으로 효과 검증 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "ma_cross_rsi/macd_momentum/trend_follow 세 전략의 신호 시계열 피어슨 상관계수를 백테스트로 계산해 상관관계 확인",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "코드 변경 제안이 아니라 학습/백테스트 데이터 기반 분석 요청이며, 리포트 자체도 '실제 상관계수는 백테스트 데이터로만 확인 가능 — 코드만으로는 단정 불가'라고 명시함. 분석팀은 실제 운영 데이터에 접근할 수 없어 이 분석은 해당 범위 밖.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "ma_cross_rsi의 rsi_buy_max(65)/rsi_sell_min(35) 임계값 조정 검토",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "매매 핵심 임계값 변경이며, strategy 리포트 자신이 '백테스트로 차단된 골든크로스 이후 수익률 분포를 먼저 확인한 뒤 결정 권장(현재 코드는 그대로 두는 것이 안전)'이라고 명시적으로 현행 유지를 권고함.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "알트코인 LSTM 모델 FEATURE_COLS에 btc_ret(동시간대 BTC 수익률) 피처 추가 (lstm_model.py build_features, main_loop.py 호출부 변경 필요)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES 변경으로 기존 전체 코인 .pt 체크포인트가 완전히 비호환돼 전체 재초기화 학습 및 finetune_chain_length 이력 리셋이 강제되는 구조 변경 — '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 어긋남. 과거 여러 회차(2026-12-01_1821 등)에서 동일 성격 제안이 같은 사유로 반복 skip됨.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_0021",
+    "proposal": "train_model 손실 계산에 시간 기반 샘플 가중치(최근일수록 가중치↑, 지수 감쇠)를 추가해 90일 윈도우 내 최신 데이터 비중 확대",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "lstm 리포트 스스로 '실제 효과(확신 구간 정확도 변화)는 실거래 재학습 로그(val_accuracy_confident 추이)를 봐야 판단 가능'하다고 명시했고, 단기 노이즈 과민 반응 시 PROB_BUY_MIN/PROB_SELL_MAX 재튜닝까지 필요할 수 있어 매매 임계값에 연쇄 영향을 주는 변경 — 운영 데이터 없이 반영 보류.",
+    "commit": null
   }
 ]
