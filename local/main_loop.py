@@ -320,6 +320,37 @@ _TRADE_NOTIONAL_WARN_RATIO = 0.15
 # execution 리포트 2026-12-02_0021 발견점 #2, synthesizer Top3 #2).
 _TRADE_NOTIONAL_LOG_INTERVAL_SEC = 3600
 
+# 위 두 관측(코인 쏠림, 거래 1건 집중도)은 "평가금액/거래금액 비중"만 보고,
+# near_cap_ratio(위 _NEAR_CAP_ACTION_RATIO)와 코인별 손절 발동 빈도처럼
+# "임계치 초과 시 경고" 패턴이 이미 적용된 다른 지표들과 달리, 정작 전략이
+# 손실을 계속 키우고 있는지를 가장 직접적으로 보여주는 portfolio.py의
+# max_drawdown_pct(update_drawdown())에는 같은 패턴이 빠져 있었다 — 손실 중
+# 계속 매매(물타기 포함)가 실제로 누적 손실로 이어지고 있는지 run.log만
+# 봐서는 알 수 없는 사각지대였다. 드로다운 자체를 줄이는 개입(강제
+# 리밸런싱/매매 중단 등)은 하지 않고, _confidence_stats와 동일한 "사이클마다
+# 최신값만 캡처 -> 1시간마다 한 번 집계해 로그+meta 노출 후 다음 주기로"
+# 패턴만 추가한다 — 매매 판단(배분/손절/베팅비율) 로직은 전혀 건드리지 않는
+# 순수 관측용 추가다 (analysis_team risk 리포트 2026-12-02_1818 발견점 #1,
+# 구체적 제안, synthesizer Top3 #1).
+_MAX_DRAWDOWN_WARN_RATIO = 0.5
+_MAX_DRAWDOWN_LOG_INTERVAL_SEC = 3600
+_drawdown_stats = {"last_logged": None}
+# 전략/모드 포트폴리오 키 -> 가장 최근 사이클에서 관측된 max_drawdown_pct.
+# 누적이 아니라 매 사이클 덮어쓰는 "현재 상태" 스냅샷이라 별도 reset이
+# 필요 없다 (해당 전략/모드가 이번 사이클에 처리되지 않았다면 이전 값이
+# 그대로 남아 다음 1시간 집계 때 쓰인다 — 포트폴리오 집합은 거의 바뀌지
+# 않으므로 실질적인 영향은 없다).
+_drawdown_pct_by_key: dict[str, float] = {}
+
+# 같은 risk 리포트 발견점 #2: portfolio.py의 cash_depleted_warned 플래그(코인당
+# 초기 배분의 5% 미만으로 현금이 줄면 buy()가 한 번만 True로 세팅)가 설정만
+# 되고 main_loop.py 어디서도 읽히지 않아, "죽은 슬롯"이 DB 문서 안에서만
+# 조용히 켜진 채 운영자가 보려면 DB 문서를 직접 열어야 했다. 새 쿼리/스키마
+# 변경 없이 이미 메모리에 로드돼 있는 pf.slots를 그대로 순회해 전략/모드별
+# 개수만 세고, 위 드로다운 집계와 같은 1시간 요약에 얹는다 — 배분/매매 판단
+# 로직은 전혀 건드리지 않는 순수 관측용 추가다.
+_cash_depleted_count_by_key: dict[str, int] = {}
+
 # 코인 균등(1/6) 자본 배분이어도 "손절 발동 빈도"까지 균등하다는 보장은 없다
 # — 변동성이 큰 코인(예: DOGE)은 동일한 STOP_LOSS_PCT(가격% 기준)를 더
 # 자주/빠르게 건드릴 수 있다. 위 코인 쏠림 경고는 "평가금액 비중"만 보고
@@ -1127,6 +1158,15 @@ def run_one_cycle(conn) -> float | None:
                 # 이번 사이클 값으로 반영된 문서가 저장된다 (analysis_team risk
                 # 리포트 2026-11-22_0918 발견점 #4, synthesizer Top3 #2).
                 pf.update_drawdown(total_value)
+                # 드로다운 경보/현금 고갈 슬롯 집계(아래 1시간 요약 블록)용 스냅샷.
+                # DB 쓰기(바로 아래 try 블록) 성공 여부와 무관하게 이미 메모리에
+                # 있는 값만 읽는 순수 관측이라 try 밖에서 캡처해도 안전하다
+                # (analysis_team risk 리포트 2026-12-02_1818 발견점 #1/#2,
+                # 구체적 제안, synthesizer Top3 #1).
+                _drawdown_pct_by_key[key] = pf.max_drawdown_pct
+                _cash_depleted_count_by_key[key] = sum(
+                    1 for _slot in pf.slots.values() if _slot.cash_depleted_warned
+                )
                 try:
                     # set_portfolio/add_trades/add_snapshot/add_slot_values 4개
                     # 쓰기를 모드 단위로 한 번 더 감싼다. 기존에는 이 중 하나(예:
@@ -1322,6 +1362,47 @@ def run_one_cycle(conn) -> float | None:
         _confidence_stats["total"] = 0
         _confidence_stats["near_cap"] = 0
         _confidence_stats["last_logged"] = _now_mono_conf
+
+    # 위에서 사이클마다 캡처해둔 전략/모드별 max_drawdown_pct와 "현금 고갈
+    # 경고" 슬롯 개수를, confidence_stats와 동일한 1시간 주기로 run.log +
+    # meta에 남긴다. 드로다운 임계값은 실제 운영 데이터 없이 정한 보수적
+    # 추정치라 추후 손익 분포를 보고 조정이 필요할 수 있다(이 조정 자체는
+    # 운영 데이터를 봐야 판단 가능하므로 지금은 값을 건드리지 않는다) —
+    # 매매 판단(배분/손절/베팅비율) 로직은 전혀 건드리지 않는 순수 관측용
+    # 추가다 (analysis_team risk 리포트 2026-12-02_1818 발견점 #1/#2, 구체적
+    # 제안, synthesizer Top3 #1).
+    _last_logged_dd = _drawdown_stats["last_logged"]
+    if _last_logged_dd is None:
+        _drawdown_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_dd) >= _MAX_DRAWDOWN_LOG_INTERVAL_SEC:
+        _dd_warn_keys = {
+            _k: _v for _k, _v in _drawdown_pct_by_key.items()
+            if _v > _MAX_DRAWDOWN_WARN_RATIO * 100
+        }
+        if _dd_warn_keys:
+            _dd_breakdown = ", ".join(f"{_k}:{_v:.1f}%" for _k, _v in sorted(_dd_warn_keys.items()))
+            log.warning(f"[드로다운 관측] 최대낙폭이 기준치 {_MAX_DRAWDOWN_WARN_RATIO:.0%}를 초과한 "
+                        f"전략/모드: {_dd_breakdown} — 관측용 경고이며 자동 개입(리밸런싱/매매 중단)은 "
+                        f"하지 않음, 재검토 필요 여부는 사람이 판단")
+            try:
+                storage.set_meta(conn, "drawdown_stats", {
+                    "warn_ratio_threshold": _MAX_DRAWDOWN_WARN_RATIO,
+                    "warn_keys": _dd_warn_keys,
+                    "updated_at": now,
+                })
+            except Exception as e:
+                # 이 메타 저장도 confidence_stats와 동일하게 진단/노출용일
+                # 뿐이므로 실패해도 매매 사이클을 막지 않는다.
+                log.warning(f"drawdown_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        _depleted_total = sum(_cash_depleted_count_by_key.values())
+        if _depleted_total > 0:
+            _depleted_breakdown = ", ".join(
+                f"{_k}:{_n}" for _k, _n in sorted(_cash_depleted_count_by_key.items()) if _n > 0
+            )
+            log.info(f"[현금 고갈 슬롯 관측] 전략/모드별 cash_depleted_warned 슬롯 수: "
+                     f"{_depleted_breakdown} (합계 {_depleted_total}) — 관측용 집계, "
+                     f"물타기 하드캡 등 개입 여부는 이 숫자를 보고 사람이 판단")
+        _drawdown_stats["last_logged"] = _now_mono_conf
 
     # 코인별 손절/강제청산 발생 횟수를 1시간마다 run.log에도 같이 남긴다 —
     # 코인 균등 배분(1/6)이 "손절 발동 빈도"까지 균등하다는 뜻은 아니라서,
