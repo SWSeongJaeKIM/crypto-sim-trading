@@ -233,9 +233,15 @@ _CANDLE_STALENESS_WARN_SEC = 240  # 4분(Upbit 정상 응답 지연 오탐 방�
 # min_bars() 요구치 증가, count 파라미터 변경 등으로 특정 (전략, 코인) 조합이
 # 영구적으로 신호 계산에서 빠져도 지금까지는 로그에 전혀 남지 않아 사후 추적이
 # 불가능했다 (analysis_team execution 리포트 2026-11-22_1018 발견점 #1,
-# synthesizer Top3 #1). 코인 수가 적어(6개) 메모리 누적 우려는 없으므로
-# (strat_name, coin) 조합마다 최초 1회만 경고한다.
-_warned_insufficient_bars: set[tuple[str, str]] = set()
+# synthesizer Top3 #1). 처음에는 (strat_name, coin) 조합마다 영구 1회만
+# 경고하는 set으로 구현했으나, 이러면 복구(len(df) >= min_bars()) 후
+# 완전히 다른 원인으로 같은 조합에서 재발해도 다시는 경고가 남지 않는
+# 공백이 있었다. 다른 쓰로틀(_warned_stale_candle 등)과 동일하게 값을
+# 마지막 경고 시각으로 바꾸고, 복구 시 키를 pop해 다음 결손 시 즉시
+# 재경고하도록 한다 (analysis_team execution 리포트 2026-12-02_0021
+# 발견점 #1, synthesizer Top3 #2).
+_warned_insufficient_bars: dict[tuple[str, str], float] = {}
+_INSUFFICIENT_BARS_LOG_INTERVAL_SEC = 3600
 
 # prices_krw 추출과 신선도 체크는 캔들의 "마지막 행"만 본다. Upbit 응답이
 # 마지막 행은 정상이면서 중간 행에 NaN/이상치를 섞어 보내는 경우, 전략의
@@ -960,12 +966,17 @@ def run_one_cycle(conn) -> float | None:
                     strat.coin = coin
                 if len(df) < strat.min_bars():
                     bars_key = (strat_name, coin)
-                    if bars_key not in _warned_insufficient_bars:
+                    now_mono = time.monotonic()
+                    last_logged = _warned_insufficient_bars.get(bars_key)
+                    if last_logged is None or (now_mono - last_logged) >= _INSUFFICIENT_BARS_LOG_INTERVAL_SEC:
                         log.warning(f"[{strat_name}/{coin}] 캔들 부족(len={len(df)} < "
-                                     f"min_bars={strat.min_bars()}) — 신호 계산 스킵 (이후 동일 "
-                                     f"조합 반복은 로그에 남기지 않음)")
-                        _warned_insufficient_bars.add(bars_key)
+                                     f"min_bars={strat.min_bars()}) — 신호 계산 스킵 (같은 조합은 "
+                                     f"{_INSUFFICIENT_BARS_LOG_INTERVAL_SEC}초 내 반복 경고 생략, 복구 "
+                                     f"후 재발 시 즉시 다시 경고)")
+                        _warned_insufficient_bars[bars_key] = now_mono
                     continue
+                else:
+                    _warned_insufficient_bars.pop((strat_name, coin), None)  # 복구됐으니 다음에 다시 부족해지면 즉시 경고
                 try:
                     # 코인 단위로도 격리한다 (analysis_team execution 리포트
                     # 2026-11-16_1422 제안). 위의 전략 단위 try/except만으로는,
