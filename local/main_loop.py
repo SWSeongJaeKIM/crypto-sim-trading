@@ -307,6 +307,12 @@ _COIN_CONCENTRATION_WARN_RATIO = 0.4
 # 제안, synthesizer Top3 #3).
 _warned_trade_notional: dict[tuple[str, str], float] = {}
 _TRADE_NOTIONAL_WARN_RATIO = 0.15
+# 쓰로틀 간격은 처음부터 전용 상수 없이 위 _COIN_CONCENTRATION_LOG_INTERVAL_SEC를
+# 그대로 재사용했다 — 지금은 둘 다 3600초라 동작에 문제가 없지만, 코인 쏠림
+# 경고와 거래 집중도 경고는 서로 다른 지표라 한쪽 간격만 조정하려 하면
+# 의도치 않게 다른 경고의 간격까지 같이 바뀌는 숨은 결합이었다 (analysis_team
+# execution 리포트 2026-12-02_0021 발견점 #2, synthesizer Top3 #2).
+_TRADE_NOTIONAL_LOG_INTERVAL_SEC = 3600
 
 # 코인 균등(1/6) 자본 배분이어도 "손절 발동 빈도"까지 균등하다는 보장은 없다
 # — 변동성이 큰 코인(예: DOGE)은 동일한 STOP_LOSS_PCT(가격% 기준)를 더
@@ -1189,7 +1195,7 @@ def run_one_cycle(conn) -> float | None:
                                     continue
                                 _nk = (key, _coin)
                                 _last_n = _warned_trade_notional.get(_nk)
-                                if _last_n is not None and (now_mono - _last_n) < _COIN_CONCENTRATION_LOG_INTERVAL_SEC:
+                                if _last_n is not None and (now_mono - _last_n) < _TRADE_NOTIONAL_LOG_INTERVAL_SEC:
                                     continue
                                 _warned_trade_notional[_nk] = now_mono
                                 log.warning(
