@@ -165,7 +165,19 @@ class _RateLimiter:
 
 
 def _http_get_json(url: str, timeout: int = 10, retries: int = 3,
-                    max_retry_after_sec: float = 5.0) -> dict | list:
+                    max_retry_after_sec: float = 5.0, on_retry_wait=None) -> dict | list:
+    """on_retry_wait: 재시도 대기(time.sleep) 직전/직후에 인자 없이 호출되는
+    선택적 콜백. fetch_minute_history의 90일 수집 경로처럼 한 페이지가
+    Retry-After 대기(최대 60초)로 최악의 경우 수십~150초가량 멈출 수 있는데,
+    그 구간 동안 호출부(fetch_all_minute_history의 on_page/on_progress)가
+    전혀 호출되지 않아 main_loop.py의 워치독 하트비트가 갱신되지 않을 수
+    있었다 — 정상적으로 레이트리밋에 순응해 대기 중인데도 watchdog이
+    "멈춤"으로 오판해 불필요한 재시작을 유발할 가능성이 있다(analysis_team
+    execution 리포트 2026-12-02_1818 발견점 #1, synthesizer Top3 #2). 이
+    네트워크 계층(data_fetcher.py)이 워치독 개념을 직접 알면 안 되므로,
+    콜백은 범용적인 "대기 중 신호" 역할만 하고 무엇을 할지는 호출부
+    (main_loop.py)가 정한다 — 콜백 자체의 예외는 재시도 흐름에 영향을 주지
+    않도록 여기서 삼킨다."""
     last_err: Optional[Exception] = None
     for attempt in range(retries):
         try:
@@ -241,7 +253,17 @@ def _http_get_json(url: str, timeout: int = 10, retries: int = 3,
                             sleep_sec = min(float(retry_after), max_retry_after_sec)
                         except (TypeError, ValueError):
                             pass
+                if on_retry_wait is not None:
+                    try:
+                        on_retry_wait()
+                    except Exception:
+                        pass
                 time.sleep(sleep_sec)
+                if on_retry_wait is not None:
+                    try:
+                        on_retry_wait()
+                    except Exception:
+                        pass
     raise FetchError(f"GET failed after {retries} retries: {url} ({last_err})")
 
 
@@ -322,7 +344,8 @@ def fetch_latest_minute_candles(market: str, count: int = 200,
 def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
                           max_pages: int | None = None, on_page=None,
                           rate_limiter: "_RateLimiter | None" = None,
-                          min_time: "pd.Timestamp | None" = None) -> tuple[pd.DataFrame, bool]:
+                          min_time: "pd.Timestamp | None" = None,
+                          on_retry_wait=None) -> tuple[pd.DataFrame, bool]:
     """최근 `days`일치 1분봉 전체를 페이지네이션으로 수집 (LSTM 학습용).
     Upbit은 페이지당 최대 200개(=200분)만 주므로, days=14면 약 14*1440/200≈101회 호출.
     `to` 파라미터로 과거 방향 페이지네이션.
@@ -363,7 +386,12 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
     코인을 동시에 fetch_minute_history로 돌릴 때 fetch_all_minute_history가
     공유 리미터를 넘겨서 전체 요청 속도를 제어하는 용도). None(기본값)이면
     예전과 동일하게 sleep_sec만으로 이 호출 단독의 페이싱을 한다 — 단독
-    호출(예: 테스트, 일회성 스크립트)의 동작은 그대로 유지된다."""
+    호출(예: 테스트, 일회성 스크립트)의 동작은 그대로 유지된다.
+
+    on_retry_wait: _http_get_json()으로 그대로 전달되는 선택적 콜백(위
+    _http_get_json docstring 참고) — 재시도 대기 구간에도 fetch_all_minute_history가
+    넘겨준 하트비트 갱신 함수가 호출될 수 있게 한다. None(기본값)이면 기존과
+    동일하게 아무것도 하지 않는다."""
     cutoff = pd.Timestamp.now() - pd.Timedelta(days=days)
     # min_time이 cutoff보다 더 최근이면(=캐시가 이미 그 시점까지 있으면) 그
     # 시점에서 조기 중단해, 캐시에 이미 있는 과거 페이지들은 다시 받지 않는다.
@@ -406,7 +434,7 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
             # 5초보다 훨씬 긴 상한(60초)을 줘서 Upbit이 안내하는 Retry-After를
             # 최대한 존중한다 (_http_get_json의 max_retry_after_sec 설명 참고,
             # analysis_team execution 리포트 2026-11-30_1821 발견점 #3).
-            raw = _http_get_json(url, max_retry_after_sec=60.0)
+            raw = _http_get_json(url, max_retry_after_sec=60.0, on_retry_wait=on_retry_wait)
         except FetchError:
             # 예전에는 이 예외가 그대로 fetch_minute_history() 밖으로 전파되어,
             # 650페이지 중 649페이지까지 모아둔 all_rows까지 통째로 버려지고
@@ -641,7 +669,8 @@ def _save_last_full_refresh(marker: dict[str, str]) -> None:
         log.warning(f"last_full_refresh.json 쓰기 실패 (다음 회차에 재시도): {e}")
 
 
-def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=None) -> dict[str, pd.DataFrame]:
+def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=None,
+                              on_retry_wait=None) -> dict[str, pd.DataFrame]:
     """6대 코인의 최근 N일 1분봉 전체 (LSTM 학습/재학습 시 호출). 디스크 캐시 지원.
 
     6개 코인을 각자 별도 스레드에서 동시에 수집한다. 모든 코인 스레드가 전역
@@ -674,7 +703,17 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
     호출 (대시보드 진행표시 + 워치독 하트비트용). 여러 스레드에서 동시에
     호출될 수 있으므로 호출 자체를 락으로 감싼다 — set_progress가 매번
     짧게 DB connect를 여는 구조라 동시 호출돼도 storage.py의 재시도
-    로직으로 안전하지만, 로그 출력 순서를 깔끔하게 유지하기 위해 직렬화한다."""
+    로직으로 안전하지만, 로그 출력 순서를 깔끔하게 유지하기 위해 직렬화한다.
+
+    on_retry_wait(): 인자 없이 호출되는 선택적 콜백으로, 각 코인 스레드의
+    fetch_minute_history() -> _http_get_json()에 그대로 전달된다 — 한 페이지가
+    재시도 대기(최악 약 150초)로 멈춰 있어 on_progress가 한동안 호출되지
+    않는 구간에도 호출부가 원하는 신호(예: main_loop.py의 _touch_heartbeat)를
+    줄 수 있게 한다. _touch_heartbeat()처럼 스레드별로 안전한 콜백이라면
+    on_progress와 별도 락 없이 그대로 여러 코인 스레드에서 동시에 호출해도
+    된다 — 이 함수(fetch_all_minute_history)는 그 콜백이 스레드 안전한지
+    알지 못하므로 그 책임은 호출부에 있다(analysis_team execution 리포트
+    2026-12-02_1818 발견점 #1, 구체적 제안, synthesizer Top3 #2)."""
     expected_pages = int(days * 1440 / 200)
     result: dict[str, pd.DataFrame] = {}
     print_lock = threading.Lock()
@@ -798,7 +837,8 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
 
         try:
             df, is_partial = fetch_minute_history(UPBIT_MARKETS[coin], days=days, on_page=_on_page,
-                                                   rate_limiter=history_rate_limiter, min_time=min_time)
+                                                   rate_limiter=history_rate_limiter, min_time=min_time,
+                                                   on_retry_wait=on_retry_wait)
             if cached_df is not None and len(cached_df):
                 # 증분으로 받은 새 데이터(df, 비어 있을 수도 있음)를 캐시와
                 # 합치고 중복(겹치는 경계 시점)을 제거한 뒤 90일(=days) cutoff를

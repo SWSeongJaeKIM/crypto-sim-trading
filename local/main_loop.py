@@ -1685,7 +1685,16 @@ def retrain_lstm() -> bool:
     # 게 90일치 재수집 쪽인지 학습 자체인지" 구분할 수 없었다 (analysis_team
     # execution 리포트 2026-11-22_0417 구체적 제안 #3).
     _fetch_started = time.monotonic()
-    history = data_fetcher.fetch_all_minute_history(days=HISTORY_DAYS_FOR_TRAIN, on_progress=_on_fetch_progress)
+    # on_retry_wait=_touch_heartbeat: 페이지 재시도 대기(최악 약 150초) 중에도
+    # 하트비트를 갱신해, 워치독이 "정상적으로 Upbit 레이트리밋에 순응해 기다리는
+    # 중"을 "멈춤"으로 오판해 불필요하게 재시작하는 상황을 줄인다. _touch_heartbeat()는
+    # 이미 스레드ID를 파일명에 포함해 여러 코인 스레드에서 동시에 불려도 안전하므로
+    # (위 _touch_heartbeat() docstring 참고) on_progress처럼 별도 락으로 감쌀 필요가
+    # 없다 — 신호 계산/거래 로직은 전혀 건드리지 않는 순수 관측/안정성 보강이다
+    # (analysis_team execution 리포트 2026-12-02_1818 발견점 #1, 구체적 제안,
+    # synthesizer Top3 #2).
+    history = data_fetcher.fetch_all_minute_history(days=HISTORY_DAYS_FOR_TRAIN, on_progress=_on_fetch_progress,
+                                                     on_retry_wait=_touch_heartbeat)
     log.info(f"LSTM 재학습: 데이터 수집 {len(history)}개 코인, {time.monotonic() - _fetch_started:.1f}초")
     # history에서 완전히 빠진 코인(네트워크+캐시 수집 모두 실패)을 코인명까지
     # 명시해서 남긴다. 그 전에는 "6개 중 5개" 식 숫자만 로그에 남아, 어떤
