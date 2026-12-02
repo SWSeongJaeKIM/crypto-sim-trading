@@ -5182,5 +5182,77 @@
     "decision": "skipped",
     "reason": "4개 조건식 전략 전부의 진입 조건을 바꾸는 매매 핵심 판단. strategy 리포트가 '신호 빈도가 더 줄어 스캘핑 기회 자체가 감소할 수 있고, 업비트 1분봉 거래량 데이터 품질(0 거래량 봉, 비정상 스파이크)에 따라 가드 로직 자체가 새로운 버그원이 될 수 있어 별도 검증이 필요하다'는 트레이드오프를 명시 — 코드 리뷰만으로 순효과 검증 불가.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "pf.update_drawdown() 직후 max_drawdown_pct가 _MAX_DRAWDOWN_WARN_RATIO(0.5) 초과 시 경고 로그+set_meta 기록, 1시간 요약 로그에 cash_depleted_warned=True 슬롯 개수 집계 추가",
+    "role": "risk (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "코인 쏠림/거래 집중도 경고와 동일한 패턴(임계치 초과 시 1시간 쓰로틀 경고)을 가장 직접적인 손실 지표인 max_drawdown_pct에 적용하는 구조적 공백 수정이며, cash_depleted_warned 플래그도 이미 존재하던 필드를 노출만 하는 추가다. buy()/apply_buy_signal() 등 매매 판단(배분/손절/베팅비율) 로직은 전혀 건드리지 않는 순수 관측/로깅 추가. 리포트 자신도 두 제안 모두 트레이딩 로직 변경이 없다고 명시했고, 드로다운 임계값(0.5)은 보수적 추정치라 추후 조정이 필요할 수 있다는 한계도 리포트에 그대로 남겼다. Portfolio/CoinSlot 실데이터로 드로다운 임계치 초과/미만 케이스, cash_depleted_warned 슬롯 카운팅, 1시간 쓰로틀(최초 호출은 seed만 하고 발화하지 않음, 간격 경과 후 발화) 로직을 스크립트로 시뮬레이션해 의도대로 동작함을 코드 리뷰만으로 명백히 확인 가능했음.",
+    "commit": "13cb04c368cb6d0fbac20562c7cb8194584d3a6c"
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "data_fetcher.py _http_get_json의 재시도 time.sleep 전후로 호출되는 on_retry_wait 콜백을 추가하고 fetch_minute_history/fetch_all_minute_history를 거쳐 main_loop.py가 _touch_heartbeat를 주입하도록 연결 (재학습 데이터 수집 중 재시도 대기 구간의 워치독 하트비트 공백 해소)",
+    "role": "execution (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "신호 계산/거래 집계/손절 판단 로직은 전혀 건드리지 않는 네트워크 계층의 순수 관측/안정성 보강. 세 함수(_http_get_json/fetch_minute_history/fetch_all_minute_history) 모두 새 파라미터의 기본값이 None이라 기존 호출부(fetch_latest_minute_candles 등)는 영향 없음을 grep으로 확인했고, data_fetcher.py가 워치독 개념을 직접 알지 못하도록 콜백을 범용 인터페이스로 유지해 execution 리포트가 지적한 결합 위험도 피했다. _touch_heartbeat()가 이미 스레드ID 기반 파일명으로 동시 호출에 안전함을 기존 docstring/구현으로 확인. 429 응답을 2회 반복시키는 스텁으로 재시도 플로우를 시뮬레이션해 on_retry_wait이 sleep 전후로 정확히 호출되고, 콜백 누락이나 콜백 자체의 예외가 재시도/백오프 동작에 전혀 영향을 주지 않음을 코드 리뷰만으로 명백히 검증할 수 있었음.",
+    "commit": "6769b8adc1f731f2d59f6c37e2d8d70f6afa3aca"
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "data_fetcher.py _http_get_json의 매 HTTP 요청마다 새 TLS 연결을 맺는 비효율을 persistent connection/urllib3 PoolManager 등으로 개선",
+    "role": "execution",
+    "decision": "skipped",
+    "reason": "execution 리포트 스스로 '연결 재사용 로직이 스레드 간 공유/idle 타임아웃 처리 등으로 복잡해져 지금의 단순하고 디버깅하기 쉬운 방식보다 버그 표면이 늘어날 수 있다'며 효과(초 단위 절감) 대비 복잡도 증가가 더 클 수 있다고 명시, 실제 운영 로그(재학습 소요시간 분포)를 먼저 보고 우선순위를 판단하는 편이 낫다고 권고함 — 운영 데이터 없이는 순효과 판단이 어려운 사례.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "ma_cross_rsi/macd_momentum 등 전략 간 신호 타이밍 상관계수를 과거 체결/신호 로그로 실증 분석 (코드 변경 전 측정 단계)",
+    "role": "strategy (synthesizer Top3 #3)",
+    "decision": "skipped",
+    "reason": "synthesizer가 제안한 방식 자체가 '과거 체결/신호 로그'(trading.db의 trades 등 실제 운영 데이터)를 조회해 상관계수를 계산하는 것으로, 코드 수정이 아니라 데이터 분석 작업이다. 이번 스케줄 작업은 GitHub에 커밋된 코드만 볼 수 있고 사용자 PC의 실제 운영 데이터(trading.db)에는 접근할 수 없어 이 분석 자체를 수행할 수 없다. 코드 변경으로 대체할 수 있는 '신호 상관관계 로깅 인프라 추가'는 이번 리포트의 제안 범위를 벗어나는 별도 설계 판단(어느 모듈에 어떤 형태로 남길지)이 필요해, 직전 회차(2026-12-02_1218)에 learner.py 관련 유사 제안을 보류한 것과 같은 이유로 이번에도 반영하지 않고 사람이 실제 trades 로그로 직접 분석하도록 남긴다.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "Strategy 베이스 클래스에 거래량(volume) 필터 추가 (저유동성 구간 가짜 신호 억제)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "4개 전략 전부의 진입 조건을 바꾸는 매매 핵심 판단. strategy 리포트가 스스로 신호 빈도 감소 및 업비트 1분봉 거래량 데이터 품질 문제로 가드 로직 자체가 새 버그원이 될 수 있다는 트레이드오프를 명시 — 코드 리뷰만으로 순효과 검증 불가, 직전 회차(2026-12-02_1218)와 동일 사유로 재보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "MACDStrategy의 slow=26을 ma_cross_rsi의 long_window(26)와 겹치지 않게 조정해 전략 간 상관관계 완화",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "전략 임계값(이동평균 기간)을 바꾸는 매매 핵심 판단이며, strategy 리포트 자신도 '먼저 상관계수 측정 후 결정'을 권고해 지금 당장 바꾸는 것에 우선순위를 낮게 뒀다. 실데이터(거래내역) 없이는 순효과 판단 불가 — 직전 회차와 동일 사유로 재보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "BollingerRSIStrategy에 장기추세 필터 추가(50분 MA 대비 과도한 하락 구간 BUY 억제, '떨어지는 칼날' 리스크 완화)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입 조건 자체를 바꾸는 매매 핵심 로직 변경. 평균회귀 전략 본연의 거래 횟수와 반등 포착 기회도 함께 줄어드는 트레이드오프가 있어 백테스트/실데이터 검증 없이는 반영 불가 — 2026-11-30_0618 등 과거 회차와 동일 사유로 재보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "lstm_model.py build_features()에 bb_bandwidth, hour_sin/hour_cos 등 피처 추가 (피처 다양성 확대)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES가 바뀌어 기존 .pt 체크포인트와 비호환 — 전 코인 전체 재학습이 강제되고, lstm 리포트 자신도 적용 전후 val_accuracy_confident 추이 등 실제 운영 데이터로 효과를 확인할 것을 권장해 코드 리뷰만으로는 순효과 검증이 어렵다 — 과거 N_FEATURES 변경 제안들과 동일 사유로 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-02_1818",
+    "proposal": "train_model 손실 계산에 샘플별 지수감쇠 가중치(recency weighting)를 추가해 90일 윈도우 내 최신 데이터 비중 확대",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "lstm 리포트 스스로 '단기 노이즈 과민 반응 시 PROB_BUY_MIN/PROB_SELL_MAX 재튜닝까지 필요할 수 있다'고 명시 — 매매 임계값에 연쇄 영향을 주는 변경이라 운영 데이터 없이는 반영 보류. 직전 여러 회차(2026-12-02_0618 등)와 동일 사유로 재보류.",
+    "commit": null
   }
 ]
