@@ -375,6 +375,16 @@ _losing_addon_buy_counts: dict[tuple[str, str], int] = {}
 # 않는 순수 관측 추가다 (analysis_team risk 리포트 2026-12-01_1821 발견점 #2,
 # 구체적 제안, synthesizer Top3 #3).
 _losing_addon_buy_krw: dict[tuple[str, str], float] = {}
+# cumulative 모드에서는 슬롯 자본이 반복 손절/수익으로 시간에 따라 불어나거나
+# 줄어들 수 있어, 같은 원 단위 금액(_losing_addon_buy_krw)도 시점에 따라
+# 포트폴리오에서 차지하는 비중이 달라진다 — 절대 금액만으로는 "지금 물타기가
+# 포트폴리오 대비 얼마나 큰 비중을 차지하는지" 추세 비교가 왜곡될 수 있다.
+# 추가매수가 집계될 때마다(_losing_addon_buy_krw와 같은 시점) 그 전략/코인의
+# 최신 total_value_krw를 같이 남겨, 주기적 로깅 시점에 "누적 투입액 / 최신
+# 포트폴리오 평가금액" 비율을 함께 노출한다. buy()/apply_buy_signal() 로직은
+# 전혀 건드리지 않는 순수 관측 추가다 (analysis_team risk 리포트
+# 2026-12-02_1218 발견점 #5, 구체적 제안, synthesizer Top3 #3).
+_losing_addon_buy_last_total_value: dict[tuple[str, str], float] = {}
 _losing_addon_buy_stats = {"last_logged": None}
 
 
@@ -1100,6 +1110,12 @@ def run_one_cycle(conn) -> float | None:
                                 _losing_addon_buy_krw.get(_addon_key, 0.0)
                                 + pf.new_trades[-1].amount_krw
                             )
+                            # 이 (전략, 코인)의 최신 포트폴리오 평가금액을 같이
+                            # 남겨, 주기적 로깅 시점에 누적 투입액 대비 비중을
+                            # 계산할 수 있게 한다 — notional_ratio(아래 1200행
+                            # 근처)와 동일하게 total_value_krw를 그때그때
+                            # 재사용하는 순수 관측 추가다.
+                            _losing_addon_buy_last_total_value[_addon_key] = pf.total_value_krw(prices_krw)
                     elif signal_ == "SELL":
                         pf.apply_sell_signal(coin, price, fraction,
                                               reason=f"{strat_name} SELL (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
@@ -1383,6 +1399,21 @@ def run_one_cycle(conn) -> float | None:
                      f"{_addon_total}건/{_addon_total_krw:,.0f}원 "
                      f"(전략/코인별: {_addon_breakdown}) — 관측용 집계, "
                      f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
+            # cumulative 모드는 반복 손절/수익으로 슬롯 자본이 시간에 따라
+            # 불어나거나 줄어들 수 있어, 같은 원 단위 금액도 시점에 따라
+            # 포트폴리오에서 차지하는 비중이 달라진다 — 절대 금액
+            # (by_strategy_coin_krw)만으로는 추세 비교가 왜곡될 수 있어, 누적
+            # 투입액을 그 전략/코인에서 가장 최근에 관측된 total_value_krw로
+            # 나눈 비율도 나란히 남긴다. total_value가 0인 경우(해당 전략/코인
+            # 조합에서 아직 total_value를 한 번도 관측하지 못했거나 포트폴리오
+            # 전액 손실)는 notional_ratio(위 1199행 근처)와 동일한 패턴으로
+            # 0 나누기를 방지해 건너뛴다 (analysis_team risk 리포트
+            # 2026-12-02_1218 발견점 #5, 구체적 제안, synthesizer Top3 #3).
+            _addon_ratio_by_key = {}
+            for _k, _krw in _losing_addon_buy_krw.items():
+                _tv = _losing_addon_buy_last_total_value.get(_k, 0.0)
+                if _tv > 0:
+                    _addon_ratio_by_key[_k] = _krw / _tv
             try:
                 storage.set_meta(conn, "losing_addon_buy_stats", {
                     "window_minutes": _LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60,
@@ -1396,6 +1427,10 @@ def run_one_cycle(conn) -> float | None:
                         f"{_s}/{_c}": _krw
                         for (_s, _c), _krw in _losing_addon_buy_krw.items()
                     },
+                    "by_strategy_coin_ratio": {
+                        f"{_s}/{_c}": _ratio
+                        for (_s, _c), _ratio in _addon_ratio_by_key.items()
+                    },
                     "updated_at": now,
                 })
             except Exception as e:
@@ -1404,6 +1439,7 @@ def run_one_cycle(conn) -> float | None:
                 log.warning(f"losing_addon_buy_stats 메타 저장 실패(무시하고 계속 진행): {e}")
         _losing_addon_buy_counts.clear()
         _losing_addon_buy_krw.clear()
+        _losing_addon_buy_last_total_value.clear()
         _losing_addon_buy_stats["last_logged"] = _now_mono_conf
 
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
