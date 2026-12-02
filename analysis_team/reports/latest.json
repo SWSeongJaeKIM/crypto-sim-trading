@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-12-02_0618",
+  "generated_at": "2026-12-02_1218",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_execution.md",
-      "summary": "예외처리·Upbit API 레이트리밋 대응·60초 사이클 드리프트 보정 로직은 이미 수십 차례의 analysis_team 리뷰를 거쳐 매우 성숙한 상태이며(코인별/전략별 예외 격리, SAVEPOINT 기반 모드 단위 원자성, 재학습 백오프의 DB 영속화, 하트비트/DB에러 파일의 원자적"
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_execution.md",
+      "summary": "main_loop.py와 data_fetcher.py는 이미 코인/전략/포트폴리오모드 단위의 예외 격리, SAVEPOINT 기반 부분 원자성, 재학습 백오프의 DB 영속화, 사이클 드리프트 보정, 재학습 중 손절가드, 쓰로틀된 로깅까지 성숙하게 갖춰져 있어 이번 회차에서 새로운 치명적 "
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_lstm.md",
-      "summary": "`lstm_model.py`는 수십 회차 리뷰를 거치며 아웃라이어 클리핑(vol_chg/bb_pctb), 클래스 불균형 보정(pos_weight), epoch별 best-checkpoint, 확신구간 기준 롤백, finetune_chain_length 기반 주기적 전체재학습까지 모두 반"
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_lstm.md",
+      "summary": "파인튜닝/롤백/피처 클리핑 등 안전장치는 이미 여러 차례 리뷰를 거쳐 성숙한 상태이며, 다만 `vol_chg`·`bb_pctb`에는 적용된 이상치 클리핑이 가장 핵심 피처인 `ret` 자체에는 빠져 있어 이 부분만 보완하면 좋겠다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_risk.md",
-      "summary": "TRADE_FRACTION(과거 고정 50%)은 이미 confidence 기반 0.1~0.9 비율로 바뀌어 있고, 코인 균등배분·고정 손절%·reset/cumulative 이원구조는 이전 여러 회차 리뷰를 거치며 관측 인프라(쏠림 경고, 손절분포, drawdown/calmar, 수수료반"
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_risk.md",
+      "summary": "portfolio.py/main_loop.py 매매 로직은 전반적으로 안정적이고, 그동안 반복 지적된 3개 이슈는 여전히 \"관측만 추가, 하드캡은 없음\" 상태로 남아 있으나(known issue), 롱 포지션의 손실 확대는 구조적으로 코인당 슬롯 자본(1/6) 한도 내로 이미 제한되어 "
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_storage.md",
-      "summary": "local/storage.py는 2026-11-16부터 이번 회차까지 20여 차례의 반복 리뷰를 거치며 스키마/인덱스, append-only 테이블 보관주기, 동시성 제어가 이미 체계적으로 갖춰진 성숙한 상태이고, 직전 회차(2026-12-02_0021) 결론대로 이번에도 코드 구조만으"
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_storage.md",
+      "summary": "스키마/인덱스/보관주기(retention)/동시성 제어가 이미 체계적으로 갖춰져 있고, `local/storage.py` 코드만 읽은 범위에서 새로 제기할 만한 문제는 발견하지 못함."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_strategy.md",
-      "summary": "4개 조건식의 기본 로직 자체는 여전히 타당하며, 과거 리포트(2026-11-29, 11-30, 12-01)에서 지적된 RSI 버그·볼린저 평탄구간 편향은 이미 수정 반영되어 있습니다. 다만 \"거래량 미반영\"과 \"ma_cross_rsi/macd_momentum의 26기간 중복으로 인한 "
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_strategy.md",
+      "summary": "4개 조건식의 진입/청산 로직 자체는 건전하고 과거 지적된 버그(RSI NaN→50 오염, 볼린저 평탄구간 BUY 편향)도 이미 수정돼 있음. 남은 핵심 이슈는 \"전략 간 상관관계\"와 \"거래량 미사용\"이며, 파라미터 재튜닝 이슈는 이미 인지된 채 의도적으로 보류 중인 상태."
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-12-02_0618",
-      "path": "analysis_team/reports/2026-12-02_0618_synthesizer.md",
-      "summary": "**1순위 — risk: 손실 중 추가매수(물타기) fraction 축소를 실제 로직에 반영 (main_loop.py 1079~1102행)**"
+      "timestamp": "2026-12-02_1218",
+      "path": "analysis_team/reports/2026-12-02_1218_synthesizer.md",
+      "summary": "1. **lstm_model.py 93행 ret 피처 클리핑 추가** — vol_chg(102행, ±5.0), bb_pctb(117행, -1.5~2.5)에는 이미 적용된 이상치 클리핑이 핵심 피처인 ret에만 빠져 있음. `ret = ret.clip(-X, X)` 한 줄 추가로 끝나고 "
     }
   }
 }
