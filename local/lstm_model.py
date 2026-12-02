@@ -91,6 +91,19 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     volume = df["volume"]
 
     ret = close.pct_change()
+    # vol_chg/bb_pctb와 같은 이유로 ret도 이상치에 노출된다: 1분봉 플래시
+    # 펌프/덤프 구간에서는 ret이 평소(NEUTRAL_BAND=0.0005 참고, 대략
+    # ±0.05%~0.1% 스케일)보다 수십~수백 배 큰 값으로 튈 수 있는데, 정작
+    # vol_chg(아래 ±5.0 클립)·bb_pctb(±1.5~2.5 클립)에는 이미 적용된
+    # 이상치 클리핑이 가장 핵심 피처인 ret에는 빠져 있었다. ±5%(0.05)로
+    # 클리핑해 다른 피처들과 스케일을 맞춘다 — 1분봉 기준 ±5%는 이미
+    # 극단적인 플래시 변동 구간에 해당하므로 정상적인 변동 구간의 정보는
+    # 보존된다. 피처 차원/순서는 그대로라 기존 저장된 .pt 가중치와
+    # 호환되고 재학습도 필요 없다(analysis_team lstm 리포트 2026-12-02_1218
+    # 발견점 #1, synthesizer Top3 #1). 정확한 클립 경계값은 실제 운영
+    # 데이터의 ret 분포(p99.9 등)를 봐야 최종 확정할 수 있어, 그 전까지는
+    # 보수적으로 넓게 잡은 값이다.
+    ret = ret.clip(-0.05, 0.05)
     vol_chg = volume.pct_change().replace([np.inf, -np.inf], 0.0)
     # rsi14/bb_pctb는 0~1, macd_hist는 가격으로 나눠 스케일을 지웠는데 vol_chg만
     # 범위 제한이 없다. 거래량이 평소 대비 5~10배 튀는 정상적인 급증 구간
