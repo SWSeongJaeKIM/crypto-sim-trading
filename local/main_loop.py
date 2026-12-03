@@ -44,6 +44,16 @@ from strategies import ALL_STRATEGIES, signal_overlap_stats
 MIN_TRADE_FRACTION = 0.1      # 확신도가 낮을 때(0.0) 베팅 비율 — 그래도 조금은 움직임
 MAX_TRADE_FRACTION = 0.9      # 확신도가 높을 때(1.0) 베팅 비율
 CYCLE_INTERVAL_SEC = 60       # 매매 사이클 주기 (1분봉이므로 60초)
+# 같은 (전략/모드, 코인) 조합에서 미실현 손실 중(_losing_addon_buy_counts로
+# 이미 관측 중) 연속 추가매수를 몇 번까지 허용할지 상한. None(기본값)이면
+# 기존과 완전히 동일하게 무제한 — 의도적 분할매수(DCA)형 전략 실험을 깨지
+# 않는다. 정수를 넣으면 같은 드로다운 중 그 횟수를 넘는 BUY 신호는 이번
+# 사이클만 건너뛴다(포지션 청산/손절 로직에는 영향 없음 — 손절은 위
+# check_stop_loss_and_liquidation()이 신호 적용보다 먼저 독립적으로 처리).
+# 몇 주치 _losing_addon_buy_counts 관측 로그를 본 뒤 필요하다고 판단되면
+# 사람이 숫자를 넣어 켠다 (analysis_team risk 리포트 2026-12-03_1218
+# 구체적 제안, synthesizer Top3 #2).
+MAX_LOSING_ADDON_BUYS: int | None = None
 RETRAIN_TIMES_LOCAL = [
     (0, 0), (2, 24), (4, 48), (7, 12), (9, 36),
     (12, 0), (14, 24), (16, 48), (19, 12), (21, 36),
@@ -1180,6 +1190,20 @@ def run_one_cycle(conn) -> float | None:
                             _losing_addon_buy_counts[_addon_key] = (
                                 _losing_addon_buy_counts.get(_addon_key, 0) + 1
                             )
+                            # MAX_LOSING_ADDON_BUYS(기본 None=무제한)가 설정돼 있고
+                            # 이번 추가매수가 상한을 넘으면 이번 사이클의 BUY만
+                            # 건너뛴다 — 집계 자체는 계속 쌓아 상한 초과 이후에도
+                            # "원래라면 몇 번 더 샀을지" 관측을 이어간다. 손절/
+                            # 강제청산(check_stop_loss_and_liquidation)은 신호
+                            # 적용보다 먼저 독립적으로 처리되므로 이 가드와 무관하게
+                            # 그대로 동작한다 — 기본값 None에서는 동작 변화가 전혀
+                            # 없다 (analysis_team risk 리포트 2026-12-03_1218 구체적
+                            # 제안, synthesizer Top3 #2).
+                            if (MAX_LOSING_ADDON_BUYS is not None
+                                    and _losing_addon_buy_counts[_addon_key] > MAX_LOSING_ADDON_BUYS):
+                                log.info(f"[{_addon_key[0]}/{coin}] 연속 손실 중 추가매수 상한"
+                                         f"({MAX_LOSING_ADDON_BUYS}회) 초과 — 이번 BUY 신호 건너뜀")
+                                continue
                         _trades_before_buy = len(pf.new_trades)
                         pf.apply_buy_signal(coin, price, fraction,
                                              reason=f"{strat_name} BUY (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
