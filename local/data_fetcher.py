@@ -88,6 +88,14 @@ _warned_repeated_exception_lock = threading.Lock()
 # 남기도록 같은 쓰로틀 dict + 락 패턴을 재사용한다.
 _warned_count_clamp: dict[str, float] = {}
 _warned_count_clamp_lock = threading.Lock()
+# 이 경고는 "반복 예외"(_REPEATED_EXCEPTION_LOG_INTERVAL_SEC)와 성격이 전혀
+# 다른데도 그 상수를 그대로 재사용하고 있었다 — main_loop.py가
+# 2026-12-02_0021 회차에서 코인 쏠림 경고와 거래 집중도 경고의 간격 상수를
+# _TRADE_NOTIONAL_LOG_INTERVAL_SEC로 분리한 것과 같은 패턴을 이 파일에도
+# 적용한다. 값은 그대로 3600이라 동작 변화는 없는 순수 리네임이다
+# (analysis_team execution 리포트 2026-12-03_0018 발견점 #1, 구체적 제안,
+# synthesizer 4순위).
+_COUNT_CLAMP_LOG_INTERVAL_SEC = 3600
 
 # 네트워크 재수집이 완전히 실패해 디스크 캐시로 폴백할 때, 그 사실 자체를
 # 알리는 경고도 같은 "1시간에 1회" 쓰로틀로 남긴다 — 장애가 길어지면 60초
@@ -96,6 +104,10 @@ _warned_count_clamp_lock = threading.Lock()
 # Top3 #1).
 _warned_cache_fallback: dict[str, float] = {}
 _warned_cache_fallback_lock = threading.Lock()
+# _COUNT_CLAMP_LOG_INTERVAL_SEC와 같은 이유로 분리 — 캐시 폴백 경고도 "반복
+# 예외" 쓰로틀과는 무관한 별개 성격이다 (analysis_team execution 리포트
+# 2026-12-03_0018 발견점 #1, 구체적 제안, synthesizer 4순위).
+_CACHE_FALLBACK_LOG_INTERVAL_SEC = 3600
 
 # fetch_minute_history()의 페이지네이션 종료 조건(`oldest_time <=
 # effective_cutoff or len(raw) < 200`)은 "목표 기간(effective_cutoff)에 아직
@@ -111,6 +123,10 @@ _warned_cache_fallback_lock = threading.Lock()
 # 1시간 패턴.
 _warned_short_page_before_cutoff: dict[str, float] = {}
 _warned_short_page_before_cutoff_lock = threading.Lock()
+# _COUNT_CLAMP_LOG_INTERVAL_SEC와 같은 이유로 분리 — 짧은/빈 페이지 경고도
+# "반복 예외" 쓰로틀과는 무관한 별개 성격이다 (analysis_team execution 리포트
+# 2026-12-03_0018 발견점 #1, 구체적 제안, synthesizer 4순위).
+_SHORT_PAGE_LOG_INTERVAL_SEC = 3600
 
 
 def _log_fetch_exception(log_prefix: str, coin: str, e: Exception) -> None:
@@ -327,7 +343,7 @@ def fetch_latest_minute_candles(market: str, count: int = 200,
         with _warned_count_clamp_lock:
             last_warned = _warned_count_clamp.get(market)
             should_warn = (
-                last_warned is None or (now_mono - last_warned) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                last_warned is None or (now_mono - last_warned) >= _COUNT_CLAMP_LOG_INTERVAL_SEC
             )
             if should_warn:
                 _warned_count_clamp[market] = now_mono
@@ -470,7 +486,7 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
                     last_warned = _warned_short_page_before_cutoff.get(market)
                     should_warn = (
                         last_warned is None
-                        or (now_mono - last_warned) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                        or (now_mono - last_warned) >= _SHORT_PAGE_LOG_INTERVAL_SEC
                     )
                     if should_warn:
                         _warned_short_page_before_cutoff[market] = now_mono
@@ -550,7 +566,7 @@ def fetch_minute_history(market: str, days: int = 14, sleep_sec: float = 0.12,
                     last_warned = _warned_short_page_before_cutoff.get(market)
                     should_warn = (
                         last_warned is None
-                        or (now_mono - last_warned) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                        or (now_mono - last_warned) >= _SHORT_PAGE_LOG_INTERVAL_SEC
                     )
                     if should_warn:
                         _warned_short_page_before_cutoff[market] = now_mono
@@ -905,7 +921,7 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
                         last_logged = _warned_cache_fallback.get(coin)
                         should_log = (
                             last_logged is None
-                            or (now_mono - last_logged) >= _REPEATED_EXCEPTION_LOG_INTERVAL_SEC
+                            or (now_mono - last_logged) >= _CACHE_FALLBACK_LOG_INTERVAL_SEC
                         )
                         if should_log:
                             _warned_cache_fallback[coin] = now_mono
