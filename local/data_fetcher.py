@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import random
 import ssl
 import threading
 import time
@@ -269,6 +270,16 @@ def _http_get_json(url: str, timeout: int = 10, retries: int = 3,
                             sleep_sec = min(float(retry_after), max_retry_after_sec)
                         except (TypeError, ValueError):
                             pass
+                # 재시도 간격이 1.0 * (attempt + 1)초로 완전히 결정적이라, 6개
+                # 코인 스레드가 공유하는 전역 _RateLimiter는 평소엔 요청 속도를
+                # 잘 제어하지만 Upbit 쪽 일시 장애로 여러 스레드가 동시에
+                # 429/5xx를 받으면 재시도 타이밍까지 겹쳐 재요청이 순간적으로
+                # 몰릴 가능성이 있었다 (analysis_team execution 리포트
+                # 2026-12-03_1218 구체적 제안 #2). sleep_sec의 최대 30%까지
+                # 무작위 지터를 더해 스레드 간 재시도 시점을 흩어준다 — 429
+                # Retry-After 상한(max_retry_after_sec)이나 재시도 횟수(retries)
+                # 자체는 바꾸지 않는 순수 타이밍 보강이다.
+                sleep_sec += random.uniform(0, 0.3 * sleep_sec)
                 if on_retry_wait is not None:
                     try:
                         on_retry_wait()
