@@ -455,3 +455,60 @@ ALL_STRATEGIES: dict[str, type[Strategy]] = {
 def build_default_roster() -> dict[str, Strategy]:
     """전략 이름 -> 인스턴스(기본 파라미터) 매핑."""
     return {name: cls() for name, cls in ALL_STRATEGIES.items()}
+
+
+# ---------- 진단 유틸리티 ----------
+#
+# ma_cross_rsi(short_ma(9)-long_ma(26) 부호 전환 + RSI 필터)와
+# macd_momentum(ema12-ema26 히스토그램 부호 전환)은 둘 다 "장기 26기간 대비
+# 단기 전환"이라는 본질적으로 같은 신호를 smoothing 방식(SMA vs EMA)과 RSI
+# 필터 유무로만 구분한다. 4개 전략이 "서로 독립적인 신호"라는 전제로
+# learner.py가 자금을 배분한다면, 실제로는 사실상 2개 전략만 운용하는 것과
+# 비슷한 효과일 수 있다 — 다만 실제 상관관계는 코드 로직만으로는 단정할 수
+# 없고 과거 신호열 데이터로 확인이 필요하다.
+#
+# 아래 함수는 전략을 통합/축소하지 않고, signal_series()를 재사용해 두
+# 전략의 신호 일치율만 측정하는 순수 진단 함수다. learner.py의 배분 로직이나
+# 각 전략의 signal()/signal_series()는 전혀 건드리지 않으며, 수치가 쌓이면
+# 전략 통합/축소 여부를 사람이 판단할 근거가 된다 (analysis_team strategy
+# 리포트 2026-12-03_0018 발견점 #1, 구체적 제안, synthesizer Top3 #3).
+
+def signal_overlap_stats(df: pd.DataFrame, strategy_a: Strategy, strategy_b: Strategy) -> dict:
+    """두 전략의 signal_series()를 같은 df에 대해 계산해 BUY/SELL(비 HOLD)
+    신호의 겹침 정도를 반환한다. 매매 판단에는 쓰이지 않는 진단 전용 함수다.
+
+    반환 필드:
+    - total_bars: 비교한 전체 캔들 수
+    - a_active_bars / b_active_bars: 각 전략이 BUY 또는 SELL을 낸 캔들 수
+    - both_active_bars: 두 전략이 같은 캔들에서 모두 BUY 또는 SELL을 낸 수
+      (방향 일치 여부는 무관)
+    - same_direction_bars: 두 전략이 같은 캔들에서 같은 방향(BUY=BUY 또는
+      SELL=SELL)으로 신호를 낸 수
+    - jaccard_active: both_active_bars / (a_active_bars + b_active_bars -
+      both_active_bars) — "신호를 내는 시점" 집합이 얼마나 겹치는지(0~1)
+    - direction_agreement_given_both_active: both_active_bars 중
+      same_direction_bars의 비율(0~1) — 같은 시점에 신호를 낼 때 방향까지
+      같은 비율. both_active_bars가 0이면 0.0.
+    """
+    sig_a = strategy_a.signal_series(df)
+    sig_b = strategy_b.signal_series(df)
+    a_active = sig_a != "HOLD"
+    b_active = sig_b != "HOLD"
+    both_active = a_active & b_active
+    same_direction = both_active & (sig_a == sig_b)
+
+    a_n = int(a_active.sum())
+    b_n = int(b_active.sum())
+    both_n = int(both_active.sum())
+    same_n = int(same_direction.sum())
+    union_n = a_n + b_n - both_n
+
+    return {
+        "total_bars": len(df),
+        "a_active_bars": a_n,
+        "b_active_bars": b_n,
+        "both_active_bars": both_n,
+        "same_direction_bars": same_n,
+        "jaccard_active": (both_n / union_n) if union_n > 0 else 0.0,
+        "direction_agreement_given_both_active": (same_n / both_n) if both_n > 0 else 0.0,
+    }
