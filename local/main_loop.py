@@ -1832,6 +1832,14 @@ def retrain_lstm() -> bool:
     # 건드리지 않는 순수 관측 추가다 (analysis_team execution 리포트
     # 2026-12-02_1218 구체적 제안, synthesizer Top3 #2).
     _retrain_guard_trigger_count = 0
+    # 재학습 시작 직후~데이터 수집 첫 진행 콜백(_FETCH_PHASE_GUARD_INTERVAL_SEC,
+    # 120초) 사이에는 아직 어떤 가드 호출도 발동한 적이 없어 손절/강제청산이
+    # 무방비인 구간이 남아 있었다 — 재학습 자체가 90일 데이터 재수집으로 몇 분
+    # 이상 걸릴 수 있고, 그 시작부에서 바로 120초가 지나야 첫 가드가 돈다
+    # (analysis_team execution 리포트 2026-12-03_1218 구체적 제안 #1,
+    # synthesizer Top3 #1). 신호 계산/거래 집계 로직은 전혀 건드리지 않고
+    # 재학습 시작 시점에 한 번 더 호출해 이 공백만 메운다.
+    _retrain_guard_trigger_count += _retrain_stop_loss_guard()
 
     def _on_fetch_progress(coin, i, total):
         set_progress("training", f"{coin} 데이터 수집 중... ({i}/{total})",
