@@ -2077,6 +2077,13 @@ def main():
                     # 발견점 #1, synthesizer Top3 #2). 매매 판단에는 전혀 쓰이지 않는
                     # 순수 진단용 시계열이라 지워도 거래 로직에 영향 없음.
                     n_pruned_slot_values = storage.prune_slot_values(conn, keep_days=SLOT_VALUES_PRUNE_KEEP_DAYS)
+                    # 위 5개 DELETE를 먼저 커밋해야 한다 — 같은 커넥션에 미완료 쓰기
+                    # 트랜잭션이 열려 있는 상태로 PRAGMA wal_checkpoint(TRUNCATE)를 호출하면
+                    # SQLite가 "database table is locked"를 던져 매일 prune이 실패하고
+                    # DELETE가 전부 롤백됐다 (analysis_team storage 리포트 2026-12-03_0018
+                    # 발견점 #1, 재현 스크립트로 100% 확인됨, synthesizer Top3 #1). with 블록
+                    # 종료 시에도 다시 commit()이 호출되지만 그때는 이미 체크포인트 뒤라 늦는다.
+                    conn.commit()
                     # WAL 파일도 함께 줄인다 — 다른 커넥션이 몰려 있으면 부분적으로만
                     # 체크포인트되고 예외 없이 끝나므로 트레이딩 사이클에 안전하다.
                     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
