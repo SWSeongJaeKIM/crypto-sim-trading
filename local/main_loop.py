@@ -994,6 +994,24 @@ def run_one_cycle(conn) -> float | None:
         log.exception(f"LSTM 예측 확정 중 에러, 이번 사이클은 스킵 (다음 사이클에 재시도, "
                        f"전략 매매 로직에는 영향 없음): {e}")
 
+    # 아래 전략 루프는 전략/모드별로 SAVEPOINT mode_write(1236행 근처)를 열고
+    # RELEASE한다 — 이게 "사이클 전체가 이미 하나의 트랜잭션 안에 있다"는
+    # 것을 전제로 하는 중첩 savepoint라는 전제다. 그런데 storage.connect()의
+    # consistent_read=False 경로(main_loop이 쓰는 경로)는 커넥션 시작 시
+    # 명시적 BEGIN을 걸지 않고, 바로 위 resolve_predictions()도 확정할
+    # 예측이 0건이면(흔히 LSTM 모델이 아직 없는 부트스트랩 직후나 재학습
+    # 백오프 중) UPDATE 자체를 실행하지 않는다. 이 조건이 겹치면 이번
+    # 사이클에 열린 트랜잭션이 없는 채로 첫 SAVEPOINT에 도달해, SQLite가
+    # 암묵적으로 autocommit 트랜잭션을 열고 그 "가장 바깥" savepoint의
+    # RELEASE가 즉시 COMMIT으로 바뀐다 — "사이클당 커밋 1회"라는 설계
+    # 의도가 바로 이 조건에서만 조용히 깨진다. conn.in_transaction이
+    # sqlite3_get_autocommit()을 그대로 반영하므로 이 시점의 실제 상태를
+    # 확인해, 열려있지 않을 때만 BEGIN을 걸어 항상 "이미 열린 트랜잭션
+    # 안의 중첩 savepoint"가 되도록 복원한다(analysis_team execution 리포트
+    # 2026-12-03_0618 발견점 #1/synthesizer Top3 #1).
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+
     # 이번 사이클에 전략x포트폴리오 전체에서 실제로 체결된 거래 건수(analysis_team
     # execution 리포트 2026-11-22_2224 발견점 #1, synthesizer Top3 #2) — run.log만
     # 보고 "신호가 없어서 거래가 없었는지"와 "거래가 있었는데 로그에 안 보였는지"를
