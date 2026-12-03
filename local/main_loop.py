@@ -1865,18 +1865,28 @@ def retrain_lstm() -> bool:
     # 재학습 시작 시점에 한 번 더 호출해 이 공백만 메운다.
     _retrain_guard_trigger_count += _retrain_stop_loss_guard()
 
+    # data_fetcher.fetch_all_minute_history()는 더 이상 on_progress 호출
+    # 자체를 print_lock으로 직렬화해주지 않는다 — print_lock은 로그 출력
+    # 순서 보장용으로만 남기고, 가드 I/O(네트워크 조회 + DB 읽기/쓰기, 수
+    # 초~10여 초)가 걸릴 수 있는 on_progress 호출은 그 밖으로 뺐다. 다른
+    # 코인 스레드의 순수 로깅이 그동안 지연되는 문제를 없애기 위해서다
+    # (analysis_team execution 리포트 2026-12-03_1824 발견점 #1, 구체적
+    # 제안, synthesizer Top3 #3). 따라서 여러 코인 스레드가 동시에
+    # _on_fetch_progress를 호출할 수 있게 됐고, 아래 nonlocal 변수
+    # (_last_fetch_guard_check/_retrain_guard_trigger_count)를 보호하려면
+    # 전용 락이 필요하다 — "임계값 체크 + 가드 호출" 구간만 이 락으로
+    # 감싸 직렬화한다(가드 자체의 내부 DB/네트워크 처리는 원래도 안전).
+    _fetch_guard_lock = threading.Lock()
+
     def _on_fetch_progress(coin, i, total):
         set_progress("training", f"{coin} 데이터 수집 중... ({i}/{total})",
                      current_coin=coin, coin_index=i, coin_total=total, train_step="fetching")
-        # data_fetcher.fetch_all_minute_history()가 이 콜백 호출 자체를
-        # 스레드 간 print_lock으로 직렬화해주므로(여러 코인이 동시에 수집
-        # 중이어도 on_progress는 한 번에 한 스레드만 실행), 추가 락 없이 아래
-        # nonlocal 변수를 안전하게 읽고 쓸 수 있다.
         nonlocal _last_fetch_guard_check, _retrain_guard_trigger_count
-        _now_mono_fetch = time.monotonic()
-        if _now_mono_fetch - _last_fetch_guard_check >= _FETCH_PHASE_GUARD_INTERVAL_SEC:
-            _last_fetch_guard_check = _now_mono_fetch
-            _retrain_guard_trigger_count += _retrain_stop_loss_guard()
+        with _fetch_guard_lock:
+            _now_mono_fetch = time.monotonic()
+            if _now_mono_fetch - _last_fetch_guard_check >= _FETCH_PHASE_GUARD_INTERVAL_SEC:
+                _last_fetch_guard_check = _now_mono_fetch
+                _retrain_guard_trigger_count += _retrain_stop_loss_guard()
 
     # fetch 단계와 train 단계 소요시간을 각각 남긴다. 기존에는 호출부(main()의
     # retrain_lstm() 주변)에서 전체 묶음 소요시간만 로그로 남겨, "사이클이 느려진

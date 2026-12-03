@@ -812,17 +812,29 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
 
     def _fetch_one(coin: str, i: int) -> tuple[str, pd.DataFrame | None, bool]:
         if on_progress:
-            with print_lock:
-                # 이 콜백(결국 main_loop.set_progress → storage.connect)이
-                # 여기서 예외를 던지면 try 블록 밖이라 ThreadPoolExecutor의
-                # future.result()로 그대로 전파돼, 같이 수집 중인 다른 5개
-                # 코인 결과까지 통째로 날아간다 — 아래 _on_page의 on_progress
-                # 호출은 499행 try가 감싸주지만 여기는 그 전이라 보호되지
-                # 않았다 (analysis_team execution 리포트 2026-11-22_1723).
-                try:
-                    on_progress(coin, i, len(COINS))
-                except Exception as e:
-                    log.warning(f"[{coin}] on_progress 콜백 실패(무시하고 계속 진행): {e}")
+            # on_progress(결국 main_loop._on_fetch_progress → 재학습 중
+            # 손절가드 _retrain_stop_loss_guard() 호출)는 네트워크 조회 +
+            # DB 읽기/쓰기를 포함해 수 초~10여 초가 걸릴 수 있다. 예전에는
+            # 이 호출 자체를 print_lock으로 감싸 로그 출력 순서까지 함께
+            # 직렬화했는데, 그러면 가드 I/O가 길어지는 동안 다른 5개 코인
+            # 스레드가 아래 _on_page의 진행 로그를 찍으려 해도 print_lock
+            # 대기로 지연됐다 — 매매 로직과는 무관한 순수 로깅 지연이지만,
+            # 운영 중 "멈춘 건지 그냥 느린 건지" 판단을 run.log만으로 하기
+            # 어렵게 만든다 (analysis_team execution 리포트 2026-12-03_1824
+            # 발견점 #1, 구체적 제안, synthesizer Top3 #3). on_progress
+            # 콜백 자체가 여러 스레드에서 동시에 불려도 안전한지는
+            # main_loop._on_fetch_progress가 전용 락(_fetch_guard_lock)으로
+            # 보장하므로, 여기서는 print_lock 없이 바로 호출해도 된다.
+            #
+            # 이 콜백이 여기서 예외를 던지면 try 블록 밖이라 ThreadPoolExecutor의
+            # future.result()로 그대로 전파돼, 같이 수집 중인 다른 5개
+            # 코인 결과까지 통째로 날아간다 — 아래 _on_page의 on_progress
+            # 호출은 499행 try가 감싸주지만 여기는 그 전이라 보호되지
+            # 않았다 (analysis_team execution 리포트 2026-11-22_1723).
+            try:
+                on_progress(coin, i, len(COINS))
+            except Exception as e:
+                log.warning(f"[{coin}] on_progress 콜백 실패(무시하고 계속 진행): {e}")
 
         def _on_page(page_idx, oldest_time, rows_so_far, _coin=coin, _i=i):
             # 10페이지마다(약 1~2초 간격) 한 번씩만 찍어서 로그 폭주를 막되,
@@ -833,15 +845,20 @@ def fetch_all_minute_history(days: int = 14, cache: bool = True, on_progress=Non
                     # 그대로 확인할 수 있게 한다 (analysis_team 2026-11-16_1619_execution.md).
                     log.info(f"[{_coin}] 페이지 {page_idx}/~{expected_pages} 수집 중... "
                              f"(누적 {rows_so_far}개, 가장 오래된 시점 {oldest_time})")
-                    if on_progress:
-                        # 484행의 바깥쪽 on_progress 호출과 동일하게 보호한다 —
-                        # 이 호출만 try/except가 없어 콜백 예외가 fetch_minute_history
-                        # 쪽 on_page 호출(이제는 그쪽도 보호됨)을 거쳐 더 위로 전파될
-                        # 수 있었다 (analysis_team 2026-11-22_1922_execution.md).
-                        try:
-                            on_progress(_coin, _i, len(COINS))
-                        except Exception as e:
-                            log.warning(f"[{_coin}] on_progress 콜백 실패(무시하고 계속 진행): {e}")
+                # on_progress 호출은 print_lock 밖으로 뺐다 — 위 _fetch_one
+                # 쪽 설명과 동일한 이유(analysis_team execution 리포트
+                # 2026-12-03_1824). log.info만 락 안에서 순서를 지키고
+                # 바로 이어서 호출해, 가드 I/O가 다른 코인 스레드의 로그
+                # 출력을 지연시키지 않게 한다.
+                if on_progress:
+                    # 484행의 바깥쪽 on_progress 호출과 동일하게 보호한다 —
+                    # 이 호출만 try/except가 없어 콜백 예외가 fetch_minute_history
+                    # 쪽 on_page 호출(이제는 그쪽도 보호됨)을 거쳐 더 위로 전파될
+                    # 수 있었다 (analysis_team 2026-11-22_1922_execution.md).
+                    try:
+                        on_progress(_coin, _i, len(COINS))
+                    except Exception as e:
+                        log.warning(f"[{_coin}] on_progress 콜백 실패(무시하고 계속 진행): {e}")
 
         cache_path = DATA_DIR / f"{coin}_1m_{days}d.csv"
         force_full = coin in _coins_due_today and last_full_refresh.get(coin) != today_str
