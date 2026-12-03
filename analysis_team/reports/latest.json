@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-12-03_0018",
+  "generated_at": "2026-12-03_0618",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_execution.md",
-      "summary": "사이클 타이밍 보정·재시도·예외 격리는 이미 매우 촘촘하게 다뤄져 있고, 이번 회차에서는 data_fetcher.py의 로그 쓰로틀 간격 상수 하나가 서로 무관한 4개 경고 카테고리에 공유되는 설계 결합만 새로 확인됨 — 과거 main_loop.py에서 이미 지적·수정된 것과 동일한 유"
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_execution.md",
+      "summary": "run_one_cycle()에서 전략/모드별로 쓰는 SAVEPOINT가 \"이미 열린 트랜잭션\"을 전제하는데, 그 전제가 깨지는 특정 사이클(확정할 LSTM 예측이 0건인 사이클)에서는 SAVEPOINT→RELEASE가 조기 커밋으로 변질되는 구체적 버그를 발견했다. 그 외 예외처리/페이"
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_lstm.md",
-      "summary": "FEATURE_COLS·학습/롤백 로직은 이전 회차 지적사항이 잘 반영되어 안정적이지만, 베팅 크기를 결정하는 confidence 계산이 보정 없는 raw sigmoid 거리에 의존하는 점과 NEUTRAL_BAND가 변동성 레짐에 무관하게 고정값인 점은 새로 짚어볼 지점이다."
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_lstm.md",
+      "summary": "클리핑/dropout/pos_weight/확신구간 롤백/epoch별 best-checkpoint 등 안전장치는 이미 여러 주기에 걸쳐 촘촘히 보강돼 있음 — 이번 분석은 피처 구성과 재학습(이어학습) 설계 쪽에서 아직 다루지 않은 개선 여지에 집중함."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_risk.md",
-      "summary": "TRADE_FRACTION/코인균등배분/리셋-누적 구조는 이미 여러 차례 리뷰를 거쳐 관측 체계가 잘 갖춰져 있으며, 이번 회차의 새 발견은 \"물타기(추가매수) 관측 로직\" 자체의 비대칭/정합성 문제 두 가지다."
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_risk.md",
+      "summary": "손절선 밀림 방지(최초 진입가 고정), 낙폭·수수료·코인 쏠림 관측 지표 등 이전 라운드들의 리스크 보완이 이미 상당히 누적되어 있으며, 구조적으로 남아있는 가장 중요한 리스크는 \"손실 중 추가매수(물타기)\"가 여러 라운드째 카운트만 되고 실제 제한 로직은 없다는 점이다."
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_storage.md",
-      "summary": "main_loop.py의 하루 1회 prune 블록에서 `PRAGMA wal_checkpoint(TRUNCATE)`가 커밋되지 않은 DELETE 트랜잭션 중에 호출되어 매일 `OperationalError: database table is locked`로 실패하고, predictions"
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_storage.md",
+      "summary": "과거 수십 차례 리뷰에서 지적됐던 스키마/인덱스/보관주기/동시성 이슈는 모두 실제 코드(storage.py + main_loop.py + dashboard.py)에 반영되어 해결된 상태이며, 이번 회차에 새로 발견된 것은 사실과 어긋난 docstring 하나뿐이다."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_strategy.md",
-      "summary": "개별 전략의 진입/청산 로직 자체는 각각 타당하게 구성되어 있으나, ma_cross_rsi와 macd_momentum이 구조적으로 거의 같은 신호를 낼 가능성이 높고, bollinger_rsi는 강한 추세장에서 \"band walking\"에 취약하며, 4개 전략 모두 volume 컬럼을 "
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_strategy.md",
+      "summary": "직전 회차(2026-12-03_0018)에서 제안했던 상관관계 진단 함수(`signal_overlap_stats`)가 실제로 추가됐지만 어디서도 호출되지 않는 \"죽은 코드\"로 남아 있어, ma_cross_rsi/macd_momentum 중복 의심은 여전히 미확인 상태이고, band wa"
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-12-03_0018",
-      "path": "analysis_team/reports/2026-12-03_0018_synthesizer.md",
-      "summary": "**1. [storage] main_loop.py PRAGMA wal_checkpoint 락 버그 — 즉시 수정**"
+      "timestamp": "2026-12-03_0618",
+      "path": "analysis_team/reports/2026-12-03_0618_synthesizer.md",
+      "summary": "1. **execution: SAVEPOINT/BEGIN 트랜잭션 경계 버그 수정** — `main_loop.py` run_one_cycle()의 전략 루프 진입 직전(989~1009행 사이)에 `if not conn.in_transaction: conn.execute(\"BEGIN\")`"
     }
   }
 }
