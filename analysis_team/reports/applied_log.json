@@ -5254,5 +5254,85 @@
     "decision": "skipped",
     "reason": "lstm 리포트 스스로 '단기 노이즈 과민 반응 시 PROB_BUY_MIN/PROB_SELL_MAX 재튜닝까지 필요할 수 있다'고 명시 — 매매 임계값에 연쇄 영향을 주는 변경이라 운영 데이터 없이는 반영 보류. 직전 여러 회차(2026-12-02_0618 등)와 동일 사유로 재보류.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "main_loop.py prune 블록에서 5개 DELETE 커밋 전에 PRAGMA wal_checkpoint(TRUNCATE) 호출 -> database table is locked 버그, conn.commit() 추가로 수정",
+    "role": "storage",
+    "decision": "applied",
+    "reason": "재현 스크립트로 버그/수정 양쪽 모두 100% 확인된 명백한 버그 수정. 60초 매매 사이클과 무관한 하루 1회 유지보수 경로에 commit() 한 줄만 추가하는 최소 변경이라 회귀 위험 거의 없음. synthesizer Top3 #1(최우선).",
+    "commit": "286496e"
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "숏(물타기) 쪽 손실중 추가매도 관측 추가 — 기존 BUY(롱) 전용 관측을 SELL(숏) 분기에도 대칭 적용",
+    "role": "risk",
+    "decision": "applied",
+    "reason": "portfolio.py docstring이 명시한 롱/숏 대칭 리스크 가정에 맞춰 순수 관측만 추가, apply_sell_signal()/open_short() 매매 판단 로직은 건드리지 않음. 시뮬레이션으로 short_first_entry_price_krw 고정 및 거래 기록 정상 동작 확인. synthesizer Top3 #2.",
+    "commit": "6922b3b"
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "손실중 추가매수/매도 관측 dict 키를 (strat_name, coin)에서 (portfolio_key(strat_name, mode), coin)으로 변경 — reset/cumulative 모드 구분",
+    "role": "risk",
+    "decision": "applied",
+    "reason": "코인 쏠림 경고/거래 집중도 경고와 동일한 키 기준으로 맞추는 순수 관측 정합성 수정. 매매 로직 변경 없음. synthesizer Top3 #2.",
+    "commit": "811d6d4"
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "ma_cross_rsi/macd_momentum 신호 일치율을 측정하는 진단 함수(signal_overlap_stats) 추가",
+    "role": "strategy",
+    "decision": "applied",
+    "reason": "전략 통합/축소는 하지 않고 signal_series()를 재사용해 일치율만 계산하는 순수 진단 함수. learner.py 배분 로직, 각 전략의 signal()/signal_series()는 전혀 건드리지 않음. 합성 데이터로 0-division 등 엣지케이스 확인. synthesizer Top3 #3.",
+    "commit": "7787a1d"
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "data_fetcher.py에서 서로 무관한 4개 경고(count 클램프/캐시 폴백/짧은 페이지 2곳)가 공유하던 _REPEATED_EXCEPTION_LOG_INTERVAL_SEC를 용도별 상수로 분리",
+    "role": "execution",
+    "decision": "applied",
+    "reason": "값은 그대로 3600 유지, 참조만 바꾸는 순수 리네임이라 동작 회귀 위험이 거의 없음. synthesizer가 4순위(낮은 영향도)로 매겼지만 위험이 없어 함께 반영.",
+    "commit": "961994b"
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "LSTMStrategy confidence를 모델 보정(calibration) 테이블 기반으로 재계산 (val_probs 구간별 실제 적중률 사용)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "베팅 사이즈 결정에 직결되는 핵심 판단 변경. 실제 보정 효과(구간별 적중률이 안정적인지, confidence 왜곡이 실제로 개선되는지)는 실거래/운영 데이터로만 검증 가능 — 코드 리뷰만으로는 판단 불가. 사람이 직접 판단 필요.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "FEATURE_COLS에 BTC 상대 수익률(btc_ret) 교차자산 피처 추가",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES 변경으로 기존 .pt 체크포인트와 비호환 — 전체 재학습(finetune=False) 강제. '운영 중단 없이 반영 가능'이라는 기준(스키마 마이그레이션급 변경 제외)에 위배. lstm 리포트도 재학습 중 val_accuracy 일시 저하로 인한 롤백 반복 위험을 스스로 인정.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "NEUTRAL_BAND를 고정 상수 대신 롤링 변동성 기반 적응형 값으로 변경",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "학습 라벨 분포/신호 민감도를 바꾸는 핵심 판단 변경. strategy의 거래량 필터 제안과 '현재 고정 임계값이 상황을 구분 못 한다'는 문제의식은 공유하지만 반대 방향(더 민감하게 vs 더 보수적으로)이라 synthesizer도 명시적 충돌로 지목 — 두 제안 모두 실거래 데이터 기반 검증 없이는 안전하게 비교할 수 없어 둘 다 보류하고 사람 판단에 남김. lstm 리포트 스스로도 '변동성 급변 구간에서 라벨 분포가 불안정해질 수 있다'는 리스크를 인정.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "BollingerRSIStrategy에 band walking 억제 가드(직전 신호 이후 mid밴드 재교차 전까지 재진입 억제) 추가",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입/청산 조건 자체를 바꾸는 매매 핵심 로직 변경. strategy 리포트 스스로 '실제로는 올바른 조기 반전 신호까지 걸러낼 수 있다'는 트레이드오프를 인정하고 있어, 실거래 데이터 기반 백테스트 없이는 순효과를 판단할 수 없음.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0018",
+    "proposal": "4개 전략에 거래량(volume) 필터(_volume_ok) 추가해 저유동성 구간 진입 억제",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입/청산 조건을 바꾸는 매매 핵심 로직 변경이며, strategy 리포트 자신이 '임계값(min_ratio) 자체가 데이터 기반 튜닝 없이는 또 다른 추측'이라고 명시 — 실거래 데이터 없이는 반영 불가. synthesizer도 통합 진단(signal_overlap_stats) 단계부터 시작할 것을 권고했으며, 이번 회차는 그 진단 함수만 반영.",
+    "commit": null
   }
 ]
