@@ -5502,5 +5502,61 @@
     "decision": "skipped",
     "reason": "리포트 자신이 'trades_row_count 경고가 실제로 1회 이상 발동한 이후에 설계하는 것이 적절하다'고 명시 — 1차 원장 삭제/아카이빙은 신중해야 하는 영역이라 보류가 타당.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "data_fetcher.fetch_all_minute_history()의 _fetch_one/_on_page에서 on_progress(...) 호출(결국 main_loop._on_fetch_progress -> 재학습 중 손절가드 _retrain_stop_loss_guard() 호출, 네트워크+DB I/O 포함)이 6개 코인 스레드가 공유하는 print_lock 안에서 실행돼, 가드 I/O가 도는 동안 다른 코인 스레드의 진행 로그 출력까지 지연시킴",
+    "role": "execution (synthesizer Top3 #3)",
+    "decision": "applied",
+    "reason": "매매 로직(진입/청산 조건, 베팅 비율, 손절 기준 등)과 완전히 무관한 순수 동시성/로깅 버그 수정. on_progress 호출을 print_lock 밖으로 빼고 log.info만 락으로 보호하도록 분리했고, 이 때문에 깨지는 nonlocal 변수(_last_fetch_guard_check/_retrain_guard_trigger_count) 스레드 안전성은 main_loop.py에 전용 _fetch_guard_lock을 추가해 보완함. set_progress()는 기존 docstring에 '매번 짧은 DB connect로 동시 호출에 안전'하다고 이미 명시돼 있어 영향 없음. 함수 시그니처/호출부 변경 없어 기존 동작을 깨뜨릴 위험이 낮고, 스레드 타이밍을 흉내낸 시뮬레이션 스크립트로 '느린 on_progress가 더 이상 다른 스레드의 print_lock 획득을 지연시키지 않음'과 '가드 카운터가 경쟁 상태 없이 정상 누적됨'을 검증함.",
+    "commit": "689f73f7b0165e028f6d53fffe417fec4e594aac"
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "MAX_LOSING_ADDON_BUYS(main_loop.py, 현재 None=무제한)를 3 정도로 활성화해 손실 중 추가매수 횟수를 제한 (risk, synthesizer Top3 #1)",
+    "role": "risk (synthesizer Top3 #1)",
+    "decision": "skipped",
+    "reason": "베팅 비율/진입 횟수라는 매매 핵심 판단을 바꾸는 제안. 이 가드 자체는 직전 회차(2026-12-03_1218)에 이미 추가됐고, 그때 '몇 회로 설정해 켤지는 매매 핵심 판단(베팅 비율)에 해당해 실제 운영 데이터(관측 로그)를 봐야 하므로 활성화 여부는 사람이 결정'하기로 명시적으로 결정한 바 있음. risk 리포트 자신도 이번 회차에서 '임의의 숫자(3회)로 제한을 걸면 아직 충분히 쌓이지 않은 데이터 위에서 임의 파라미터를 고정하는 셈이라 과적합 위험이 있다'고 트레이드오프를 인정함 — 코드 리뷰만으로는 적정 임계값을 검증할 수 없어 보류 유지.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "손실 중(평균단가보다 낮은 상태) BUY/SELL 신호 시 fraction에 사이즈 캡(예: min(fraction, 0.3))을 적용해 물타기 베팅 금액 자체를 축소 (risk)",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "베팅 규모(진입 금액)를 직접 바꾸는 매매 핵심 판단. risk 리포트 스스로 '확신도가 높을수록 크게 베팅한다는 설계 철학과 충돌'하고 '임의의 숫자로 제한을 걸면 과적합 위험이 있다'는 트레이드오프를 명시해, 순효과를 코드 리뷰만으로 검증할 수 없음. 위 MAX_LOSING_ADDON_BUYS 항목과 같은 이유로 보류, 실제 운영 데이터(손절/물타기 발생 빈도) 축적 후 사람이 판단.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "ma_cross_rsi의 RSI 필터를 SELL/BUY '차단' 용도에서 signal_with_confidence()의 신뢰도 가중치 용도로 전환해, 급락장에서 RSI가 이미 과매도로 떨어졌을 때 SELL 자체가 막히는 역설을 완화 (strategy, synthesizer Top3 #2)",
+    "role": "strategy (synthesizer Top3 #2)",
+    "decision": "skipped",
+    "reason": "SELL/BUY 진입·청산 조건 자체를 바꾸는 매매 핵심 판단. 발견된 로직 결함(주석 의도와 실제 동작 불일치)은 코드로 명확히 입증되지만, strategy 리포트와 synthesizer 모두 '매매 빈도 증가에 따른 손익 변화는 반드시 백테스트로 확인해야 한다'고 명시적으로 밝혀, 코드 리뷰만으로 효과를 검증할 수 없는 경우에 해당함(판단 기준 5번). 다음 회차 이후 사람이 백테스트 결과를 보고 판단하도록 리포트에 남김.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "bollinger_rsi.signal()에 거래량 필터(recent_vol < avg_vol(20) * 0.3이면 HOLD)를 추가해 저유동성 구간 가짜 신호 억제 (strategy)",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입 조건을 바꾸는 매매 핵심 판단이며, strategy 리포트 스스로 '저유동성 구간에서 신호 빈도를 과도하게 줄여 정상적인 기회도 놓칠 수 있다'는 트레이드오프를 명시하고 새 임계값(0.3, 윈도우 20) 튜닝이 필요하다고 밝힘 — 순효과는 실제 거래 데이터/백테스트 없이는 판단 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "lstm_model.py FEATURE_COLS에 BTC 동시점 수익률(btc_ret)과 시간대 순환 인코딩(hour_sin/hour_cos) 피처를 추가해 LSTM 입력 정보량 보강 (lstm)",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "N_FEATURES 변경으로 기존 저장된 모델 체크포인트(models/*.pt)와 shape이 호환되지 않아 전체 강제 재학습과 그 사이 구버전 모델 추론이라는 과도기가 필요한, 기존 동작을 깨뜨릴 위험이 있는 변경(판단 기준 3번 위반). lstm 리포트 스스로도 이 호환성 문제를 리스크로 명시했고, synthesizer 역시 이 점(N_FEATURES 변경 -> 체크포인트 비호환) 때문에 유사한 hour_sin/hour_cos 제안을 Top3에서 명시적으로 제외함. 효과(예측 정확도 개선 여부)도 val_accuracy 등 실제 운영 데이터 없이는 코드 리뷰만으로 단정 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_1824",
+    "proposal": "storage.py에 대한 신규 변경 제안 없음 — 리포트 자체가 '지금 당장 storage.py에 변경을 가할 필요는 없음'이라고 명시",
+    "role": "storage",
+    "decision": "skipped",
+    "reason": "storage 리포트가 이번 회차에서 스키마/인덱스/보관주기/동시성 네 관점 모두 기존 설계가 적절하다고 결론내리고, 조건부(TRADES_ROW_COUNT_WARN_THRESHOLD 경고 발동 시 등) 재검토 메모만 남김 — 적용할 변경 자체가 없음.",
+    "commit": null
   }
 ]
