@@ -5334,5 +5334,77 @@
     "decision": "skipped",
     "reason": "진입/청산 조건을 바꾸는 매매 핵심 로직 변경이며, strategy 리포트 자신이 '임계값(min_ratio) 자체가 데이터 기반 튜닝 없이는 또 다른 추측'이라고 명시 — 실거래 데이터 없이는 반영 불가. synthesizer도 통합 진단(signal_overlap_stats) 단계부터 시작할 것을 권고했으며, 이번 회차는 그 진단 함수만 반영.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "run_one_cycle()의 전략 루프 진입 직전에 `if not conn.in_transaction: conn.execute(\"BEGIN\")` 추가 — 확정할 LSTM 예측이 0건인 사이클에서 SAVEPOINT→RELEASE가 암묵적 COMMIT으로 변질되는 버그 수정",
+    "role": "execution (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "명백한 트랜잭션 경계 버그 수정(\"사이클당 커밋 1회\"라는 기존 설계 의도를 복원)이며, 매매 판단(진입/청산 조건, 베팅 비율, 손절 기준 등)을 전혀 바꾸지 않음. 스키마 변경이나 기존 데이터 변환이 필요 없어 기존 동작을 깨뜨릴 위험이 낮고, sqlite3로 'BEGIN 없이 SAVEPOINT+RELEASE하면 즉시 커밋되지만 BEGIN을 먼저 걸면 RELEASE 후에도 트랜잭션이 열린 채 유지된다'를 직접 재현해 효과를 코드 리뷰+시뮬레이션만으로 명확히 검증함.",
+    "commit": "b0c147e"
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "main_loop.py에 strategies.signal_overlap_stats(df, roster[\"ma_cross_rsi\"], roster[\"macd_momentum\"])를 1시간 주기로 호출해 로그/meta에 적재 — 지난 회차(2026-12-03_0018)에 추가된 진단 함수가 호출부 없이 방치돼 있던 공백을 메움",
+    "role": "strategy (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "진입/청산 조건, 임계값, 베팅 비율 등 매매 핵심 판단을 전혀 바꾸지 않는 순수 관측/진단용 추가(로그 + storage.set_meta만 남김). confidence_stats와 동일한 기존 1시간 쓰로틀 패턴을 재사용해 사이클 지연 증가를 방지했고, ALL_STRATEGIES 인스턴스 생성과 signal_overlap_stats 호출 경로를 실제 샘플 캔들 데이터로 실행해 jaccard_active/direction_agreement가 의도대로 계산됨을 코드 리뷰만으로 검증함.",
+    "commit": "dd54aec"
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "storage.py trades_row_count() docstring의 '지금은 아무 호출부도 없다'를 실제 호출 현황(main_loop.py 일일 prune 시점 1회)에 맞게 갱신",
+    "role": "storage",
+    "decision": "applied",
+    "reason": "docstring 문구만 바꾸는 변경으로 스키마/쿼리/동작에 전혀 영향 없음, 리스크 없음. 리포트 자신도 '리스크 없음'이라고 명시.",
+    "commit": "10d81a2"
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "손실 중(물타기) BUY/SELL 신호의 fraction을 0.5배로 줄이는 완화 규칙을 main_loop.py apply_buy_signal/apply_sell_signal 직전에 추가",
+    "role": "risk (synthesizer Top3 #3)",
+    "decision": "skipped",
+    "reason": "베팅 비율(진입 규모)이라는 매매 핵심 판단을 바꾸는 제안. risk 리포트 스스로 'DCA 전략의 신호 강도가 희석되어 전략별 백테스트/실거래 동작이 달라질 수 있고, 반감 폭(0.5) 자체도 추가 검토가 필요하다'는 트레이드오프를 명시 — 순효과는 실제 백테스트/실거래 손익 데이터를 봐야 판단 가능하며 코드 리뷰만으로는 검증 불가. 2026-11-16_1220 회차에 동일 유형 제안을 같은 이유로 보류한 바 있어 일관되게 보류. 다음 회차 이후 사람이 실제 운영 데이터를 보고 판단할 것.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "BollingerRSIStrategy에 band walking 가드(직전 신호와 같은 방향 재진입을 mid밴드 재교차 전까지 HOLD) 추가",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "진입 조건을 바꾸는 매매 핵심 판단이며, 리포트 자신이 '다음 회차에 구체 설계해라'고 명시해 아직 구현 단계가 아님. 또한 signal()(단건, 상태 보유)과 signal_series()(벡터화, 무상태) 사이 동작 불일치로 백테스트와 실거래 신호가 달라질 위험을 리포트가 직접 지적함 — 신중한 추가 설계 없이 바로 코드화하기엔 위험.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "RSI 임계값(35/65, 30/70)이 1분봉에서 '너무 느슨함'일 가능성에 대한 방향성 제시 및 향후 신호 빈도 집계 제안",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "구체적 코드 변경이 아니라 향후 분석 방향 제시이며, 측정 자체가 이번 회차에 배선한 signal_overlap_stats 파이프라인에 선행 의존함. 리포트도 '실데이터 기반 튜닝 전에는 수정하지 않는 것이 맞다'고 명시.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "LSTM train_model()에 최근일 우선 recency weighting(WeightedRandomSampler 또는 sample_weight) 도입",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "매매 판단 자체를 바꾸진 않지만 모델 학습 결과(예측 품질)에 영향을 주는 변경이며, 리포트 자신이 'val set도 최근 구간이라 가중치 영향을 받을 수 있어 평가 분리가 필요하고 그렇지 않으면 VAL_ACC_ROLLBACK_THRESHOLD 비교가 왜곡될 수 있다'는 설계상 추가 검토가 필요한 트레이드오프를 명시. 실제 효과(val_accuracy 개선 여부)는 실데이터로만 검증 가능해 코드 리뷰만으로 순효과를 단정할 수 없음 — 신중하게 보류.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "FEATURE_COLS에 시간대(minute-of-day sin/cos) 피처 추가, N_FEATURES 갱신",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "입력 차원이 바뀌어 기존 저장된 .pt 체크포인트와 비호환 — 리포트 자신이 'finetune=False 전체 재학습 1회가 필요하고 VAL_ACC_ROLLBACK_THRESHOLD에 걸려 저장이 스킵될 수 있어 롤백 로직을 일시 우회하는 별도 절차가 필요하다'고 명시. 운영 중단 없이 적용하기 어렵고 기존 모델 자산과의 호환성 전환이 필요한 변경이라 '기존 동작을 깨뜨릴 위험이 낮을 것' 기준에 어긋남 — 사람이 직접 판단해야 함.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-03_0618",
+    "proposal": "train_model()에 market_df 인자를 추가해 BTC ret을 코인 간 상관관계 피처로 포함",
+    "role": "lstm",
+    "decision": "skipped",
+    "reason": "위 시간대 피처와 동일하게 입력 차원 변경으로 기존 .pt 체크포인트와 비호환되어 전체 재학습이 강제됨. 추가로 main_loop.py의 호출 구조(6개 코인 df를 동시에 들고 있어야 함) 자체도 바뀌어야 하는 더 넓은 범위의 변경 — 리포트도 'lstm_model.py 단독 수정으로 끝나지 않는다'고 명시. 효과도 실데이터(val_accuracy)로만 검증 가능해 이번 회차에는 보류.",
+    "commit": null
   }
 ]
