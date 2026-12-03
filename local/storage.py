@@ -120,7 +120,8 @@ def trades_row_count(conn) -> int:
 
     COUNT(*)는 테이블이 커지면 가벼운 쿼리가 아니게 될 수 있으므로(같은 리포트의
     트레이드오프), 대시보드의 15초 폴링 경로에는 넣지 말고 수동/저빈도 점검용
-    으로만 호출할 것 — 지금은 아무 호출부도 없다."""
+    으로만 호출할 것 — 지금은 main_loop.py의 일일 prune 유지보수 시점(하루 1회)
+    에만 호출됨."""
     row = conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()
     return row["c"] if row is not None else 0
 
