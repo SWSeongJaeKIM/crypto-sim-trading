@@ -39,7 +39,7 @@ import data_fetcher
 import lstm_model
 import storage
 from portfolio import Portfolio, COINS, INITIAL_CAPITAL_KRW
-from strategies import ALL_STRATEGIES
+from strategies import ALL_STRATEGIES, signal_overlap_stats
 
 MIN_TRADE_FRACTION = 0.1      # 확신도가 낮을 때(0.0) 베팅 비율 — 그래도 조금은 움직임
 MAX_TRADE_FRACTION = 0.9      # 확신도가 높을 때(1.0) 베팅 비율
@@ -268,6 +268,17 @@ _CANDLE_NAN_LOG_INTERVAL_SEC = 3600
 _HIGH_CONFIDENCE_THRESHOLD = 0.9  # 이 이상이면 "MAX_TRADE_FRACTION 근처"로 집계
 _confidence_stats = {"near_cap": 0, "total": 0, "last_logged": None}
 _CONFIDENCE_STATS_LOG_INTERVAL_SEC = 3600
+
+# ma_cross_rsi/macd_momentum 신호 중복도 진단(strategies.signal_overlap_stats,
+# analysis_team strategy 리포트 2026-12-03_0018 적용)이 지난 회차에 함수만
+# 추가되고 호출부가 빠져 있었다("죽은 코드") — 여기서 실제로 배선해 수치가
+# 쌓이게 한다. signal_series() 재계산이 코인당 추가 연산이라 사이클마다
+# 돌리지 않고 confidence_stats와 동일하게 1시간 간격으로만 계산 자체를
+# 건너뛴다(analysis_team strategy 리포트 2026-12-03_0618 발견점 #1/구체적
+# 제안, synthesizer Top3 #2). 매매 판단(신호/베팅 로직)에는 전혀 쓰이지
+# 않는 순수 진단/관측용 집계다.
+_signal_overlap_state = {"last_logged": None}
+_SIGNAL_OVERLAP_LOG_INTERVAL_SEC = 3600
 
 # 위 _confidence_stats 집계는 1시간마다 "근접 90% 비율"을 로그로만 남기고
 # 있었고, 그 수치가 얼마 이상이면 MAX_TRADE_FRACTION을 재검토해야 하는지에
@@ -1425,6 +1436,55 @@ def run_one_cycle(conn) -> float | None:
         _confidence_stats["total"] = 0
         _confidence_stats["near_cap"] = 0
         _confidence_stats["last_logged"] = _now_mono_conf
+
+    # ma_cross_rsi/macd_momentum 신호 중복도 진단(analysis_team strategy 리포트
+    # 2026-12-03_0618 발견점 #1/구체적 제안, synthesizer Top3 #2) — 지난
+    # 회차에 추가된 strategies.signal_overlap_stats()가 어디서도 호출되지
+    # 않던 공백을 메운다. confidence_stats와 동일하게 1시간 간격으로만
+    # 계산해 사이클 지연을 늘리지 않는다. 결과는 로그 + meta에만 남기고,
+    # 신호/베팅 로직은 전혀 건드리지 않는다.
+    _now_mono_overlap = time.monotonic()
+    _last_logged_overlap = _signal_overlap_state["last_logged"]
+    if _last_logged_overlap is None:
+        _signal_overlap_state["last_logged"] = _now_mono_overlap
+    elif (_now_mono_overlap - _last_logged_overlap) >= _SIGNAL_OVERLAP_LOG_INTERVAL_SEC:
+        try:
+            _params_a = storage.get_params(conn, "ma_cross_rsi") or ALL_STRATEGIES["ma_cross_rsi"].default_params()
+            _params_b = storage.get_params(conn, "macd_momentum") or ALL_STRATEGIES["macd_momentum"].default_params()
+            _strat_a = ALL_STRATEGIES["ma_cross_rsi"](**_params_a)
+            _strat_b = ALL_STRATEGIES["macd_momentum"](**_params_b)
+            _min_bars = max(_strat_a.min_bars(), _strat_b.min_bars())
+            _overlap_per_coin: dict[str, dict] = {}
+            for _coin, _df in candles.items():
+                if _df.empty or len(_df) < _min_bars:
+                    continue
+                _overlap_per_coin[_coin] = signal_overlap_stats(_df, _strat_a, _strat_b)
+            if _overlap_per_coin:
+                _jaccards = [s["jaccard_active"] for s in _overlap_per_coin.values()]
+                _agreements = [s["direction_agreement_given_both_active"] for s in _overlap_per_coin.values()]
+                _avg_jaccard = sum(_jaccards) / len(_jaccards)
+                _avg_agreement = sum(_agreements) / len(_agreements)
+                log.info(f"[신호 중복도 관측] ma_cross_rsi vs macd_momentum 코인 "
+                         f"{len(_overlap_per_coin)}개 평균 jaccard_active={_avg_jaccard:.2f}, "
+                         f"direction_agreement={_avg_agreement:.2f} (최근 캔들 기준) — 관측용 "
+                         f"집계, 전략 통합/축소 여부는 이 수치가 쌓인 뒤 사람이 판단")
+                try:
+                    storage.set_meta(conn, "signal_overlap_stats", {
+                        "window_hours": _SIGNAL_OVERLAP_LOG_INTERVAL_SEC // 3600,
+                        "per_coin": _overlap_per_coin,
+                        "avg_jaccard_active": _avg_jaccard,
+                        "avg_direction_agreement": _avg_agreement,
+                        "updated_at": now,
+                    })
+                except Exception as e:
+                    # 메타 저장은 노출용일 뿐이므로 실패해도 매매 사이클을 막지
+                    # 않는다 — confidence_stats와 동일한 원칙.
+                    log.warning(f"signal_overlap_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        except Exception as e:
+            # 진단 계산 자체가 실패해도 매매 사이클에는 영향 없음(순수 관측용).
+            log.warning(f"signal_overlap_stats 진단 계산 실패(무시하고 계속 진행, "
+                        f"매매 로직에는 영향 없음): {e}")
+        _signal_overlap_state["last_logged"] = _now_mono_overlap
 
     # 위에서 사이클마다 캡처해둔 전략/모드별 max_drawdown_pct와 "현금 고갈
     # 경고" 슬롯 개수를, confidence_stats와 동일한 1시간 주기로 run.log +
