@@ -417,6 +417,16 @@ _losing_addon_buy_krw: dict[tuple[str, str], float] = {}
 # 2026-12-02_1218 발견점 #5, 구체적 제안, synthesizer Top3 #3).
 _losing_addon_buy_last_total_value: dict[tuple[str, str], float] = {}
 _losing_addon_buy_stats = {"last_logged": None}
+# 숏 쪽 "물타기" 관측. portfolio.py docstring(96~99줄 근처)은 롱/숏 모두 추가
+# 진입 시 평단가가 밀려 손절선이 뒤로 밀리는 리스크가 대칭적이라고 명시하는데,
+# 위 _losing_addon_buy_* 관측은 BUY(롱) 분기에만 있고 SELL(숏) 분기에는 대응
+# 로직이 없었다 — apply_sell_signal()/open_short() 매매 판단 로직은 전혀
+# 건드리지 않고, 롱과 동일한 패턴으로 "이미 미실현 손실 중인 숏에 SELL
+# 신호로 추가 진입"이 얼마나 자주 발생하는지만 센다. 숏은 가격이 최초
+# 진입가보다 "오를" 때 손실 방향이라는 점만 롱과 다르다 (analysis_team risk
+# 리포트 2026-12-03_0018 발견점 #1, 구체적 제안, synthesizer Top3 #2).
+_losing_addon_short_counts: dict[tuple[str, str], int] = {}
+_losing_addon_short_krw: dict[tuple[str, str], float] = {}
 
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
@@ -1148,8 +1158,30 @@ def run_one_cycle(conn) -> float | None:
                             # 재사용하는 순수 관측 추가다.
                             _losing_addon_buy_last_total_value[_addon_key] = pf.total_value_krw(prices_krw)
                     elif signal_ == "SELL":
+                        # 롱의 _is_losing_addon과 대칭 — apply_sell_signal() 호출
+                        # 전에 "이미 숏이고(short_qty>0), 최초 숏 진입가보다 높은
+                        # 가격(숏은 가격 상승이 손실 방향)"인지만 확인하는 순수
+                        # 관측. open_short()/apply_sell_signal() 자체는 건드리지
+                        # 않는다 (위 _losing_addon_short_counts 선언부 주석 참고).
+                        _addon_short_slot = pf.slots[coin]
+                        _is_losing_short_addon = (
+                            _addon_short_slot.short_qty > 0
+                            and _addon_short_slot.short_first_entry_price_krw > 0
+                            and price > _addon_short_slot.short_first_entry_price_krw
+                        )
+                        if _is_losing_short_addon:
+                            _addon_short_key = (strat_name, coin)
+                            _losing_addon_short_counts[_addon_short_key] = (
+                                _losing_addon_short_counts.get(_addon_short_key, 0) + 1
+                            )
+                        _trades_before_sell = len(pf.new_trades)
                         pf.apply_sell_signal(coin, price, fraction,
                                               reason=f"{strat_name} SELL (확신도 {confidence:.2f} -> {fraction*100:.0f}%)")
+                        if _is_losing_short_addon and len(pf.new_trades) > _trades_before_sell:
+                            _losing_addon_short_krw[_addon_short_key] = (
+                                _losing_addon_short_krw.get(_addon_short_key, 0.0)
+                                + pf.new_trades[-1].amount_krw
+                            )
 
                 key = portfolio_key(strat_name, mode)
                 total_value = pf.total_value_krw(prices_krw)
@@ -1522,6 +1554,46 @@ def run_one_cycle(conn) -> float | None:
         _losing_addon_buy_krw.clear()
         _losing_addon_buy_last_total_value.clear()
         _losing_addon_buy_stats["last_logged"] = _now_mono_conf
+
+    # 숏 쪽 "물타기" 관측 — 롱(_losing_addon_buy_*)과 동일한 1시간 주기
+    # 요약/리셋 패턴이다. 롱 집계와 같은 _losing_addon_buy_stats["last_logged"]를
+    # 공유해 두 요약이 항상 같은 주기로 같이 찍히게 한다 (analysis_team risk
+    # 리포트 2026-12-03_0018 발견점 #1, 구체적 제안, synthesizer Top3 #2).
+    if (_last_logged_addon is None) or (_now_mono_conf - _last_logged_addon) >= _LOSING_ADDON_BUY_LOG_INTERVAL_SEC:
+        if _losing_addon_short_counts:
+            _addon_short_breakdown = ", ".join(
+                f"{_s}/{_c}:{_n}건/{_losing_addon_short_krw.get((_s, _c), 0.0):,.0f}원"
+                for (_s, _c), _n in sorted(_losing_addon_short_counts.items())
+            )
+            _addon_short_total = sum(_losing_addon_short_counts.values())
+            _addon_short_total_krw = sum(_losing_addon_short_krw.values())
+            log.info(f"[손실 중 추가매도(숏) 관측] 최근 "
+                     f"{_LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60}분간 "
+                     f"최초 숏 진입가보다 높은 가격에서 추가매도(SELL) 적용 "
+                     f"{_addon_short_total}건/{_addon_short_total_krw:,.0f}원 "
+                     f"(전략/코인별: {_addon_short_breakdown}) — 관측용 집계, "
+                     f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
+            try:
+                storage.set_meta(conn, "losing_addon_short_stats", {
+                    "window_minutes": _LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60,
+                    "total": _addon_short_total,
+                    "total_krw": _addon_short_total_krw,
+                    "by_strategy_coin": {
+                        f"{_s}/{_c}": _n
+                        for (_s, _c), _n in _losing_addon_short_counts.items()
+                    },
+                    "by_strategy_coin_krw": {
+                        f"{_s}/{_c}": _krw
+                        for (_s, _c), _krw in _losing_addon_short_krw.items()
+                    },
+                    "updated_at": now,
+                })
+            except Exception as e:
+                # 이 메타 저장도 진단/노출용일 뿐이므로 실패해도 매매 사이클을
+                # 막지 않는다 — set_progress()와 동일한 원칙.
+                log.warning(f"losing_addon_short_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        _losing_addon_short_counts.clear()
+        _losing_addon_short_krw.clear()
 
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
     # 되돌린다 — 그동안은 다음 사이클 시작(위 379행 "collecting")까지 약 55초+
