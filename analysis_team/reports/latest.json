@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-12-03_0618",
+  "generated_at": "2026-12-03_1218",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_execution.md",
-      "summary": "run_one_cycle()에서 전략/모드별로 쓰는 SAVEPOINT가 \"이미 열린 트랜잭션\"을 전제하는데, 그 전제가 깨지는 특정 사이클(확정할 LSTM 예측이 0건인 사이클)에서는 SAVEPOINT→RELEASE가 조기 커밋으로 변질되는 구체적 버그를 발견했다. 그 외 예외처리/페이"
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_execution.md",
+      "summary": "예외처리/API 호출 패턴/사이클 타이밍 드리프트/로깅 모두 이미 여러 차례 분석팀 리포트를 거쳐 매우 꼼꼼하게 보강되어 있어, 매매 사이클을 죽일 만한 치명적 결함은 찾지 못했다. 남은 것은 이미 설계상 인지·부분 완화된 구조적 트레이드오프와 경미한 보강 여지 수준이다."
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_lstm.md",
-      "summary": "클리핑/dropout/pos_weight/확신구간 롤백/epoch별 best-checkpoint 등 안전장치는 이미 여러 주기에 걸쳐 촘촘히 보강돼 있음 — 이번 분석은 피처 구성과 재학습(이어학습) 설계 쪽에서 아직 다루지 않은 개선 여지에 집중함."
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_lstm.md",
+      "summary": "모델 구조·파인튠 방식·재학습 주기는 과거 리뷰 지적사항이 이미 잘 반영되어 있고, 남은 개선 여지는 주로 FEATURE_COLS의 피처 구성(변동폭/시간대 정보 부재)에 있다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_risk.md",
-      "summary": "손절선 밀림 방지(최초 진입가 고정), 낙폭·수수료·코인 쏠림 관측 지표 등 이전 라운드들의 리스크 보완이 이미 상당히 누적되어 있으며, 구조적으로 남아있는 가장 중요한 리스크는 \"손실 중 추가매수(물타기)\"가 여러 라운드째 카운트만 되고 실제 제한 로직은 없다는 점이다."
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_risk.md",
+      "summary": "전체 구조는 이미 상당히 성숙하며 분석팀의 과거 지적사항(손절선 물타기 밀림 방지, 낙폭/수수료/코인별 쏠림 관측 등)이 잘 반영되어 있다 — 다만 \"자금의 50%를 움직인다\"는 전제 자체가 현재 코드와 다르고, 손실 중 추가매수(물타기)는 관측만 될 뿐 막혀 있지 않다."
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_storage.md",
-      "summary": "과거 수십 차례 리뷰에서 지적됐던 스키마/인덱스/보관주기/동시성 이슈는 모두 실제 코드(storage.py + main_loop.py + dashboard.py)에 반영되어 해결된 상태이며, 이번 회차에 새로 발견된 것은 사실과 어긋난 docstring 하나뿐이다."
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_storage.md",
+      "summary": "스키마/인덱스/보관주기/동시성 설계가 이미 수십 차례 리뷰를 거쳐 매우 성숙한 상태이며, 현재 코드만으로 볼 때 즉시 고쳐야 할 결함은 없다 — 남은 항목은 모두 \"의도적으로 보류된\" 트레이드오프이거나 장기적 재검토 대상이다."
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_strategy.md",
-      "summary": "직전 회차(2026-12-03_0018)에서 제안했던 상관관계 진단 함수(`signal_overlap_stats`)가 실제로 추가됐지만 어디서도 호출되지 않는 \"죽은 코드\"로 남아 있어, ma_cross_rsi/macd_momentum 중복 의심은 여전히 미확인 상태이고, band wa"
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_strategy.md",
+      "summary": "4개 조건식의 기본 골격은 타당하나, RSI 필터의 \"패닉셀 방지\" 설계가 급락 시 오히려 위험 신호를 가릴 수 있고, 거래량을 전혀 쓰지 않으며, 4개 중 3개가 구조적으로 같은 계열(이동평균 교차)이라 상관관계가 높을 가능성이 있다."
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-12-03_0618",
-      "path": "analysis_team/reports/2026-12-03_0618_synthesizer.md",
-      "summary": "1. **execution: SAVEPOINT/BEGIN 트랜잭션 경계 버그 수정** — `main_loop.py` run_one_cycle()의 전략 루프 진입 직전(989~1009행 사이)에 `if not conn.in_transaction: conn.execute(\"BEGIN\")`"
+      "timestamp": "2026-12-03_1218",
+      "path": "analysis_team/reports/2026-12-03_1218_synthesizer.md",
+      "summary": "**1. 재학습 중 손절 가드 공백 제거** (`local/main_loop.py` `retrain_lstm()` 시작부에 `_retrain_stop_loss_guard()` 1회 추가, execution 제안)"
     }
   }
 }
