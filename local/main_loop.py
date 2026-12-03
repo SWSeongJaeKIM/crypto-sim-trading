@@ -397,6 +397,15 @@ _simultaneous_stop_stats = {"last_logged": None}
 # (analysis_team risk 리포트 2026-11-30_1218 발견점 #1, 구체적 제안,
 # synthesizer Top3 #2).
 _LOSING_ADDON_BUY_LOG_INTERVAL_SEC = 3600
+# 키는 (portfolio_key(strat_name, mode), coin)이다 — 처음에는 (strat_name, coin)
+# 이었으나, 코인 쏠림 경고(위 _warned_coin_concentration)와 거래 집중도 경고
+# (_warned_trade_notional)가 이미 portfolio_key로 reset/cumulative를 구분하는
+# 것과 달리 이 집계(와 아래 숏 집계)만 strat_name만으로 키를 둬 두 모드의
+# 추가매수/매도 건수·금액이 한 카운터에 합산되고 있었다. reset(7일마다
+# 재시작)과 cumulative(무한 복리)는 금액 스케일 자체가 달라, 합산된 숫자만
+# 으로는 어느 모드가 실제로 물타기를 하고 있는지 알 수 없었다 — 집계 로직
+# 자체는 그대로 두고 키만 다른 관측들과 같은 기준으로 맞춘다 (analysis_team
+# risk 리포트 2026-12-03_0018 발견점 #2, 구체적 제안, synthesizer Top3 #2).
 _losing_addon_buy_counts: dict[tuple[str, str], int] = {}
 # first_entry_price_krw 고정으로 손절 트리거 %가 밀리는 문제는 이미
 # 해결됐지만, 같은 드로다운 중 BUY가 반복되면 qty가 계속 늘어 손절 시점의
@@ -1134,7 +1143,11 @@ def run_one_cycle(conn) -> float | None:
                             and price < _addon_slot.first_entry_price_krw
                         )
                         if _is_losing_addon:
-                            _addon_key = (strat_name, coin)
+                            # portfolio_key(strat_name, mode)로 reset/cumulative를
+                            # 구분한다 — 바로 아래 코인 쏠림/거래 집중도 경고와
+                            # 동일한 키 기준 (위 _losing_addon_buy_counts 선언부
+                            # 주석 참고).
+                            _addon_key = (portfolio_key(strat_name, mode), coin)
                             _losing_addon_buy_counts[_addon_key] = (
                                 _losing_addon_buy_counts.get(_addon_key, 0) + 1
                             )
@@ -1170,7 +1183,7 @@ def run_one_cycle(conn) -> float | None:
                             and price > _addon_short_slot.short_first_entry_price_krw
                         )
                         if _is_losing_short_addon:
-                            _addon_short_key = (strat_name, coin)
+                            _addon_short_key = (portfolio_key(strat_name, mode), coin)
                             _losing_addon_short_counts[_addon_short_key] = (
                                 _losing_addon_short_counts.get(_addon_short_key, 0) + 1
                             )
@@ -1500,6 +1513,9 @@ def run_one_cycle(conn) -> float | None:
             # 스킵된 경우) .get(..., 0.0)으로 방어한다 (analysis_team risk
             # 리포트 2026-12-01_1821 발견점 #2, 구체적 제안, synthesizer
             # Top3 #3).
+            # 키가 (strat_name, coin)에서 (portfolio_key(strat_name, mode), coin)
+            # 으로 바뀌었으므로(위 _losing_addon_buy_counts 선언부 주석), 표시
+            # 라벨만 "전략/코인" -> "전략__모드/코인"으로 맞춘다.
             _addon_breakdown = ", ".join(
                 f"{_s}/{_c}:{_n}건/{_losing_addon_buy_krw.get((_s, _c), 0.0):,.0f}원"
                 for (_s, _c), _n in sorted(_losing_addon_buy_counts.items())
@@ -1510,7 +1526,7 @@ def run_one_cycle(conn) -> float | None:
                      f"{_LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60}분간 "
                      f"최초 진입가보다 낮은 가격에서 추가매수(BUY) 적용 "
                      f"{_addon_total}건/{_addon_total_krw:,.0f}원 "
-                     f"(전략/코인별: {_addon_breakdown}) — 관측용 집계, "
+                     f"(전략__모드/코인별: {_addon_breakdown}) — 관측용 집계, "
                      f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
             # cumulative 모드는 반복 손절/수익으로 슬롯 자본이 시간에 따라
             # 불어나거나 줄어들 수 있어, 같은 원 단위 금액도 시점에 따라
@@ -1571,7 +1587,7 @@ def run_one_cycle(conn) -> float | None:
                      f"{_LOSING_ADDON_BUY_LOG_INTERVAL_SEC // 60}분간 "
                      f"최초 숏 진입가보다 높은 가격에서 추가매도(SELL) 적용 "
                      f"{_addon_short_total}건/{_addon_short_total_krw:,.0f}원 "
-                     f"(전략/코인별: {_addon_short_breakdown}) — 관측용 집계, "
+                     f"(전략__모드/코인별: {_addon_short_breakdown}) — 관측용 집계, "
                      f"하드 가드 도입 여부는 이 숫자를 보고 사람이 판단")
             try:
                 storage.set_meta(conn, "losing_addon_short_stats", {
