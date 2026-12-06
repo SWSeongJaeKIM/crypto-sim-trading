@@ -116,6 +116,14 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     r = rsi(close, 14) / 100.0  # 0~1로 정규화
     _, _, hist = macd(close, fast=12, slow=26, signal=9)
     macd_hist = hist / close  # 가격 스케일 영향 제거
+    # ret/vol_chg/bb_pctb는 이미 클리핑됐는데 macd_hist만 범위 제한이 없었다.
+    # 1분봉 플래시 펌프/덤프 구간에서는 macd_line이 signal_line을 크게
+    # 벗어날 수 있어(EMA12/26/9 평활에도 불구하고) 다른 피처 대비 스케일이
+    # 어긋날 위험이 있다. ret과 같은 가격 대비 비율 스케일이라 동일 경계를
+    # 임시로 맞춘다. 피처 차원/순서는 그대로라 기존 저장된 .pt 가중치와
+    # 호환되고 재학습도 필요 없다 (analysis_team lstm 리포트 2026-12-06_0017
+    # 발견점 #1, synthesizer Top3 #2).
+    macd_hist = macd_hist.clip(-0.05, 0.05)
     upper, mid, lower = bollinger(close, period=20, num_std=2)
     bb_pctb = (close - lower) / (upper - lower).replace(0, np.nan)
     # bb_pctb도 vol_chg와 구조적으로 같은 아웃라이어 위험이 있다: 변동성이
