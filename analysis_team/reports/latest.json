@@ -1,47 +1,47 @@
 {
-  "generated_at": "2026-12-06_0017",
+  "generated_at": "2026-12-06_0617",
   "roles": {
     "execution": {
       "role": "execution",
       "role_label": "실행/버그 분석가",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_execution.md",
-      "summary": "예외처리·재시도·사이클 드리프트 보정은 이미 매우 촘촘하게 구현돼 있고(코인/전략 단위 격리, SAVEPOINT, 재학습 백오프, 캔들 신선도/NaN 체크 등), 이번 회차에서 새로 확인한 문제는 가격 데이터 결손 경고의 쓰로틀 리셋 로직 하나(로그 진단 공백)이며, 나머지(Upbit "
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_execution.md",
+      "summary": "main_loop.py/data_fetcher.py는 이미 수십 차례의 이전 분석 라운드(2026-11-16~2026-12-06, 코드 내 주석에 전부 출처 명시됨)를 거치며 예외처리/API 호출 패턴/사이클 타이밍/로깅을 매우 꼼꼼하게 보강해 둔 상태로, 이번 점검에서 묻고자 한 네 "
     },
     "lstm": {
       "role": "lstm",
       "role_label": "LSTM 분석가",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_lstm.md",
-      "summary": "코드는 2026-12-02 12:37 커밋(`a17eca3`, ret 클리핑 추가) 이후 변경이 없어 전날 리포트(`2026-12-03_1824_lstm.md` 등)의 결론이 대부분 그대로 유효하며, 이번에 직접 코드를 다시 읽어 확인한 새로운 지점은 `macd_hist` 피처에만 이상"
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_lstm.md",
+      "summary": "핵심 안전장치(과적합 방지, 롤백, 클래스 불균형 보정, best-epoch 체크포인트)는 이미 여러 차례 다듬어져 탄탄한 상태이며, 남은 가장 실질적인 개선 여지는 \"단일 코인 피처만 보고 다른 코인/시장 전체 흐름을 반영하지 못하는 구조\"다."
     },
     "risk": {
       "role": "risk",
       "role_label": "리스크 분석가",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_risk.md",
-      "summary": "손절 기준선(최초진입가 고정)과 변동성/낙폭 관측 지표는 이미 잘 갖춰져 있고, 남은 핵심 리스크는 \"손실 중 추가매수 상한(MAX_LOSING_ADDON_BUYS)이 롱에만 적용되도록 구조화돼 있어 향후 활성화해도 숏 쪽은 무방비\"라는 점과 \"고확신 시 슬롯 자금의 90%를 한 번에 "
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_risk.md",
+      "summary": "리스크 설계는 이미 수 차례의 analysis_team 리뷰를 거쳐 상당히 성숙한 상태이며(물타기·낙폭·쏠림 모두 관측 지표가 이미 구현됨), 다만 \"질문의 전제\"(TRADE_FRACTION 50%)가 실제 코드값(최대 90%)과 다르다는 점과 reset 윈도 동기화 공백이 남은 주요 "
     },
     "storage": {
       "role": "storage",
       "role_label": "데이터/저장소 분석가",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_storage.md",
-      "summary": "스키마/인덱스/보관주기/동시성 처리는 이미 여러 차례 분석을 거쳐 성숙한 상태이고 이번에 추가로 손볼 급한 버그는 없음 — 다만 `trading.db` 자체에 대한 백업 경로가 전혀 없다는 점이 이번에 새로 확인한 가장 중요한 공백이다."
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_storage.md",
+      "summary": "스키마 설계(인덱스), append-only 테이블 보관주기(prune), 동시 읽기/쓰기 정합성(WAL+재시도+스냅샷 읽기)은 이미 여러 차례의 리뷰를 거쳐 현재 쿼리 패턴에 맞게 잘 정비되어 있다. 다만 \"retention이 실제로 디스크를 줄이는가\"와 \"portfolios 합성키 "
     },
     "strategy": {
       "role": "strategy",
       "role_label": "전략 분석가",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_strategy.md",
-      "summary": "기존 리포트에서 이미 다룬 RSI NaN·밴드 평탄구간·파라미터 튜닝·상관관계 이슈는 코드에 잘 반영·문서화되어 있고 추가 조치가 필요 없어 보인다. 대신 이번에 새로 발견한 것은 (1) 4개 전략 모두 `volume` 컬럼을 전혀 쓰지 않는다는 점, (2) `bollinger_rsi`"
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_strategy.md",
+      "summary": "RSI NaN 처리, 볼린저 평탄구간 처리, 전략 간 중복 진단(signal_overlap_stats) 등 과거 지적 사항들은 이미 코드에 반영되어 있고 핵심 진입/청산 로직 자체는 타당하다. 다만 (1) 4개 전략 모두 거래량을 전혀 쓰지 않는 점, (2) ma_cross_rsi·ma"
     },
     "synthesizer": {
       "role": "synthesizer",
       "role_label": "종합 조정자",
-      "timestamp": "2026-12-06_0017",
-      "path": "analysis_team/reports/2026-12-06_0017_synthesizer.md",
-      "summary": "**1. [execution] 가격결손 경고 쓰로틀의 개별 코인 리셋 누락 수정**"
+      "timestamp": "2026-12-06_0617",
+      "path": "analysis_team/reports/2026-12-06_0617_synthesizer.md",
+      "summary": "1. **SQLite auto_vacuum 설정 추가 (storage)** — `connect()`에서 신규 DB에 `PRAGMA auto_vacuum=INCREMENTAL` 적용 + prune 후 `incremental_vacuum` 호출. 코드 한두 줄 수준으로 구현 난이도가 가장 "
     }
   }
 }
