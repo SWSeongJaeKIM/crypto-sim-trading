@@ -465,6 +465,19 @@ _losing_addon_buy_stats = {"last_logged": None}
 _losing_addon_short_counts: dict[tuple[str, str], int] = {}
 _losing_addon_short_krw: dict[tuple[str, str], float] = {}
 
+# "reset" 포트폴리오(RESET_DAYS일마다 초기화)들이 서로 다른 시점에 처음
+# 생성되면(신규 전략 추가 등) 각 전략의 RESET_DAYS일 윈도 시작 시각이
+# 어긋나, "단기 성과 비교"가 목적인 reset 포트폴리오끼리 실제로는 서로 다른
+# 기간을 비교하게 될 수 있다 — _record_reset_started()(위 근처)가 그 시작
+# 시각을 meta(reset_started_at:<strategy>)에 "기록"만 하고 강제 동기화는
+# 하지 않는 의도적 설계이므로, 이 블록도 동기화를 강제하지 않고 전략별
+# 시작 시각 차이를 1시간마다 run.log + meta로 경고 노출만 한다 — 어떤 매매
+# 판단에도 쓰이지 않는 순수 관측 추가다 (analysis_team risk 리포트
+# 2026-12-06_0617 구체적 제안 #2, synthesizer Top3 #2).
+_RESET_WINDOW_LOG_INTERVAL_SEC = 3600
+_RESET_WINDOW_WARN_GAP_SEC = 24 * 3600  # 전략 간 reset 시작 시각 차이가 하루 이상이면 경고
+_reset_window_stats = {"last_logged": None}
+
 
 # retrain_lstm() 실행 중인지(최초 학습 또는 정기 재학습 슬롯) 표시하는 전역
 # 플래그. _handle_sigint가 항상 "이번 사이클 끝나면 정지합니다"라고 출력하면,
@@ -1723,6 +1736,50 @@ def run_one_cycle(conn) -> float | None:
                 log.warning(f"losing_addon_short_stats 메타 저장 실패(무시하고 계속 진행): {e}")
         _losing_addon_short_counts.clear()
         _losing_addon_short_krw.clear()
+
+    # 전략별 reset 윈도 시작 시각 차이를 1시간마다 관측 — 강제 동기화는
+    # 하지 않고(_record_reset_started() docstring 참고) 가시성만 추가한다.
+    _last_logged_reset_window = _reset_window_stats["last_logged"]
+    if _last_logged_reset_window is None:
+        _reset_window_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_reset_window) >= _RESET_WINDOW_LOG_INTERVAL_SEC:
+        _reset_started_at_by_strategy: dict[str, datetime] = {}
+        for _strat in STRATEGY_NAMES:
+            try:
+                _meta = storage.get_meta(conn, f"reset_started_at:{_strat}")
+            except Exception:
+                _meta = None
+            if _meta and _meta.get("started_at"):
+                try:
+                    _reset_started_at_by_strategy[_strat] = datetime.fromisoformat(_meta["started_at"])
+                except (TypeError, ValueError):
+                    pass
+        if len(_reset_started_at_by_strategy) >= 2:
+            _earliest_strat = min(_reset_started_at_by_strategy, key=_reset_started_at_by_strategy.get)
+            _latest_strat = max(_reset_started_at_by_strategy, key=_reset_started_at_by_strategy.get)
+            _gap_sec = (
+                _reset_started_at_by_strategy[_latest_strat] - _reset_started_at_by_strategy[_earliest_strat]
+            ).total_seconds()
+            if _gap_sec >= _RESET_WINDOW_WARN_GAP_SEC:
+                log.warning(
+                    f"[reset 윈도 동기화 관측] 전략별 reset 포트폴리오 시작 시각이 "
+                    f"최대 {_gap_sec / 3600:.1f}시간 어긋나 있음 (가장 이른 전략 "
+                    f"{_earliest_strat}, 가장 늦은 전략 {_latest_strat}) — reset "
+                    f"포트폴리오끼리의 단기 성과 비교가 동일 기간 비교가 아닐 수 "
+                    f"있음, 강제 동기화 여부는 사람이 판단"
+                )
+            try:
+                storage.set_meta(conn, "reset_window_sync_stats", {
+                    "started_at_by_strategy": {
+                        _s: _dt.isoformat() for _s, _dt in _reset_started_at_by_strategy.items()
+                    },
+                    "max_gap_hours": _gap_sec / 3600,
+                    "warn_threshold_hours": _RESET_WINDOW_WARN_GAP_SEC / 3600,
+                    "updated_at": now,
+                })
+            except Exception as e:
+                log.warning(f"reset_window_sync_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        _reset_window_stats["last_logged"] = _now_mono_conf
 
     # 정상 완료 시 progress.stage를 "cycle_running"에 멈춰두지 않고 "idle"로
     # 되돌린다 — 그동안은 다음 사이클 시작(위 379행 "collecting")까지 약 55초+
