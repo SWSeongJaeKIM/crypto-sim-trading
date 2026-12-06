@@ -5558,5 +5558,69 @@
     "decision": "skipped",
     "reason": "storage 리포트가 이번 회차에서 스키마/인덱스/보관주기/동시성 네 관점 모두 기존 설계가 적절하다고 결론내리고, 조건부(TRADES_ROW_COUNT_WARN_THRESHOLD 경고 발동 시 등) 재검토 메모만 남김 — 적용할 변경 자체가 없음.",
     "commit": null
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "가격결손 경고 쓰로틀(_warned_missing_coin_data)이 '전 코인 동시 복구' 시에만 clear()되어, 코인 일부만 복구되는 흔한 시나리오에서는 개별 코인의 재경고가 최대 1시간까지 억제되는 로그 진단 공백 수정 (main_loop.py 복구 로깅 블록 옆에 .pop(coin, None) 추가)",
+    "role": "execution (synthesizer Top3 #1)",
+    "decision": "applied",
+    "reason": "순수 로깅 쓰로틀 변경으로 매매 로직에는 전혀 영향이 없는 명백한 버그 수정. 다른 쓰로틀(_warned_candle_nan 등)과 동일한 패턴으로 맞추는 것이라 리스크가 거의 없음. 딕셔너리 상태 전이 시뮬레이션으로 '부분 복구 후 재발 시 즉시 재경고' 동작을 확인함.",
+    "commit": "ddb7b79"
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "lstm_model.py의 macd_hist 피처에 ret/vol_chg/bb_pctb와 동일하게 이상치 클리핑(±0.05) 추가",
+    "role": "lstm (synthesizer Top3 #2)",
+    "decision": "applied",
+    "reason": "FEATURE_COLS/N_FEATURES 변경이 없는 순수 수치 클리핑이라 기존 .pt 체크포인트와 호환되고 재학습이 필요 없음. ret에 이미 적용된 것과 동일한 유형의 안전한 보수적 조치. macd/clip 로직을 분리 재현한 스크립트로 정상 구간은 보존되고 극단치만 클리핑됨을 확인함. 클리핑 경계값(±0.05) 자체의 최종 타당성은 실제 macd_hist 분포(p99.9 등) 확인이 필요하지만, 안전 방향(과도하게 좁지 않은 보수적 값)의 조치라 반영.",
+    "commit": "743e41f"
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "trading.db 자체에 대한 백업 경로 신설 — sqlite3.Connection.backup()으로 일별 prune 시점에 날짜별 스냅샷 생성 + 오래된 백업(14일) 자체 정리",
+    "role": "storage (synthesizer Top3 #3)",
+    "decision": "applied",
+    "reason": "기존 스키마/데이터를 전혀 바꾸지 않는 순수 추가 기능(운영 중단/데이터 마이그레이션 불필요)이며, 디스크 손상 등으로 핵심 비교 데이터가 통째로 사라지는 것을 막는 명백한 구조적 공백 보완. 별도 소스/대상 커넥션을 쓰는 표준 Online Backup API라 기존 WAL 커넥션과 간섭하지 않음. backup/prune 함수를 직접 호출해 (1) 백업 파일이 원본과 동일한 내용을 담는지, (2) keep_days 기준으로 오래된 파일만 정확히 지워지는지, (3) main_loop와 동일한 호출 순서로 통합 시뮬레이션했을 때 에러 없이 끝나는지 검증함.",
+    "commit": "a25320b"
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "storage.py SCHEMA에 portfolios_parsed 읽기 전용 VIEW 추가 — ad-hoc SQL 조회 시 parse_portfolio_key()를 거치지 않아도 되게 함",
+    "role": "storage",
+    "decision": "skipped",
+    "reason": "synthesizer Top3에 포함되지 않은 부차적 편의 기능이며, 이번 회차는 execution/lstm/storage 백업 3건으로 변경 범위를 보수적으로 제한. variant 네이밍 규칙이 바뀌면 parse_portfolio_key()와 VIEW의 CASE문을 이중으로 유지보수해야 하는 부담도 있어 다음 회차에 재검토.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "main_loop.py SELL 분기(1226~1250행)에 BUY 분기와 대칭되는 MAX_LOSING_ADDON_SHORTS 스킵 로직을 기본값 None으로 미리 구조화",
+    "role": "risk",
+    "decision": "skipped",
+    "reason": "synthesizer가 이번 회차 Top3에서 명시적으로 제외하고 '다음 회차에 함께 처리 권장'이라고 밝힘 — 그 권고를 존중해 이번 회차는 보류. 현재 MAX_LOSING_ADDON_BUYS=None(무제한)이라 당장 동작 차이는 없는 구조적 안전장치이며, 매매 핵심 판단에 직접 영향은 없지만 리스크 가드 구조를 바꾸는 변경이라 다음 회차에 단독으로 신중히 반영 검토.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "4개 전략에 거래량(volume) 필터 추가 검토 — 저유동성 구간 가짜 신호 억제",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "매매 진입/청산 조건을 바꾸는 핵심 판단이며, strategy 리포트 스스로 '저유동성 구간에서 신호 빈도를 과도하게 줄여 정상 기회도 놓칠 수 있다'는 트레이드오프를 명시하고 실제 운영 데이터로 오탐 발생 여부부터 확인 후 결정할 사안이라 밝힘 — 코드 리뷰만으로 효과 검증 불가.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "bollinger_rsi에 장기 이동평균 기울기 기반 추세 필터 추가 검토 — 역추세 낙폭과대 매수 리스크 억제",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "매매 진입 조건을 바꾸는 핵심 판단이며, strategy 리포트 스스로 '평균회귀 설계 의도가 약해지고 횡보장에서 신호 수가 줄어 수익 기회를 놓칠 수 있다'는 트레이드오프를 명시 — 효과는 실제 거래 내역/손익으로만 검증 가능하다고 리포트에 직접 기술됨.",
+    "commit": null
+  },
+  {
+    "timestamp": "2026-12-06_0017",
+    "proposal": "trend_follow의 confidence 계산을 고정 임계값에서 변동성 기반 정규화(macd_momentum 방식)로 교체 검토",
+    "role": "strategy",
+    "decision": "skipped",
+    "reason": "매매 핵심 판단(확신도에 따른 베팅 비중)을 바꾸는 변경이며, strategy 리포트 스스로 '기존 운영 중 쌓인 confidence 기반 학습(learner.py)과 스케일이 달라져 재조정 전/후 성과 비교가 어려워질 수 있다'고 명시하고 효과는 실제 운영 데이터로만 검증 가능하다고 밝힘. synthesizer도 risk의 숏 가드 비대칭 이슈를 먼저 해결한 뒤 순서를 봐야 한다고 지적함.",
+    "commit": null
   }
 ]
