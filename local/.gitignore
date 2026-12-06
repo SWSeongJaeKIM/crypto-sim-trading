@@ -1,4 +1,5 @@
 trading.db
+backups/
 run.log
 models/
 data_cache/

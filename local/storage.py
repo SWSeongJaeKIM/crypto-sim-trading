@@ -40,6 +40,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DB_PATH = Path(__file__).parent / "trading.db"
+# trading.db 자체에 대한 백업 경로가 전혀 없어, 디스크 손상/실수 삭제/WAL
+# 체크포인트 도중 전원 차단 시 이 프로젝트가 장기간 누적해온 전략별 성과/
+# 모델 정확도 비교 데이터 전체가 복구 불가능하게 사라질 수 있었다
+# (analysis_team storage 리포트 2026-12-06_0017 발견점 #1, synthesizer
+# Top3 #3). models/history의 날짜별 백업(local/README.md 231행)과 같은
+# 패턴으로 trading.db도 날짜별 스냅샷을 이 디렉터리 아래 보관한다.
+BACKUP_DIR = Path(__file__).parent / "backups"
 
 # portfolios 테이블은 strategy TEXT 하나만 PK로 가지므로, reset/cumulative
 # 구분은 호출부가 "<strategy>__<variant>" 형태로 조립/역파싱해왔다. 이 조립·
@@ -778,6 +785,61 @@ def prune_slot_values(conn, keep_days: int = 90) -> int:
         (cutoff,),
     )
     return cur.rowcount if cur.rowcount is not None and cur.rowcount > 0 else 0
+
+
+def backup_database() -> str:
+    """trading.db 전체를 날짜별 스냅샷(backups/trading.db.YYYY-MM-DD)으로
+    복제한다. sqlite3의 Connection.backup()은 SQLite Online Backup API를
+    감싼 표준 기능으로, 원본 DB에 다른 프로세스(main_loop/dashboard)가 쓰기
+    중이어도 페이지 단위로 안전하게 복제하므로 매매 사이클에 영향이 없다 —
+    기존 WAL/busy_timeout 재시도 로직과 별개로, 복제 대상이 되는 소스
+    커넥션은 이 함수가 새로 열고 끝나면 바로 닫아 다른 커넥션의 잠금과
+    간섭하지 않는다. 같은 날짜에 다시 호출되면 그날 백업 파일을 덮어써
+    하루 1회 호출(main_loop의 일별 prune 블록) 전제와 맞는다 (analysis_team
+    storage 리포트 2026-12-06_0017 발견점 #1, synthesizer Top3 #3).
+    반환값: 생성된 백업 파일 경로(문자열). 실패하면 예외를 그대로 전파한다
+    (호출부가 다른 prune 결과까지 함께 로그하므로, 여기서 예외를 삼키지
+    않고 호출부의 try/except에서 처리하게 한다)."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    dest_path = BACKUP_DIR / f"trading.db.{today_str}"
+    src_conn = sqlite3.connect(str(DB_PATH))
+    try:
+        dest_conn = sqlite3.connect(str(dest_path))
+        try:
+            src_conn.backup(dest_conn)
+        finally:
+            dest_conn.close()
+    finally:
+        src_conn.close()
+    return str(dest_path)
+
+
+def prune_backups(keep_days: int = 14) -> int:
+    """backup_database()가 만든 날짜별 백업 중 keep_days보다 오래된 파일을
+    지운다. trading.db 크기만큼 디스크 사용량이 매일 추가되므로, prune_*
+    함수들과 동일하게 무한 누적을 막는다 (analysis_team storage 리포트
+    2026-12-06_0017 구체적 제안). 파일명이 예상 형식(trading.db.YYYY-MM-DD)이
+    아니거나 삭제 중 OS 에러가 나면 그 파일은 건드리지 않고 건너뛴다.
+    반환값: 삭제한 파일 수."""
+    if not BACKUP_DIR.exists():
+        return 0
+    removed = 0
+    cutoff = datetime.now(timezone.utc) - timedelta(days=keep_days)
+    prefix = "trading.db."
+    for p in BACKUP_DIR.glob(f"{prefix}*"):
+        date_part = p.name[len(prefix):]
+        try:
+            file_date = datetime.strptime(date_part, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if file_date < cutoff:
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def prediction_accuracy_by_coin(conn, limit_per_coin: int = 500, lookback_days: int = 14,

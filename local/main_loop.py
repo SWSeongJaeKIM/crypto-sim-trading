@@ -80,6 +80,13 @@ STALE_UNRESOLVED_PREDICTIONS_KEEP_DAYS = 7  # predictions 중 resolved=0(미확�
                                    # resolved=1 대상)와는 별개 — 정상 케이스는 1사이클(1분)
                                    # 안에 확정되므로 7일이면 충분히 넉넉하다. 자세한 이유는
                                    # storage.prune_stale_unresolved_predictions() docstring 참고.
+DB_BACKUP_KEEP_DAYS = 14  # trading.db 자체의 날짜별 백업(backups/trading.db.YYYY-MM-DD)을
+                                   # 이 일수만큼만 보관한다 — 지금까지는 trading.db에 대한 백업
+                                   # 경로가 전혀 없어 디스크 손상/실수 삭제/WAL 체크포인트 도중
+                                   # 전원 차단 시 전체 비교 데이터가 복구 불가능하게 사라질 수
+                                   # 있었다 (analysis_team storage 리포트 2026-12-06_0017 발견점
+                                   # #1, synthesizer Top3 #3). 자세한 이유는
+                                   # storage.backup_database()/storage.prune_backups() docstring 참고.
 SLOT_VALUES_PRUNE_KEEP_DAYS = 90  # slot_values도 predictions/snapshots/model_trainings와
                                    # 동일한 append-only 누적 패턴인데 유일하게 보관주기가
                                    # 빠져 있었다 (analysis_team storage 리포트 2026-11-22_2018
@@ -2306,6 +2313,24 @@ def main():
                     # 조회뿐이라 매매/학습 로직에는 영향 없음 (analysis_team storage
                     # 리포트 2026-11-29_0018 발견점 #1, synthesizer Top3 #2).
                     _freelist_count = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                    # trading.db 자체에 대한 백업 경로가 전혀 없어, 디스크 손상/실수
+                    # 삭제/WAL 체크포인트 도중 전원 차단 시 이 프로젝트가 장기간
+                    # 누적해온 전략별 성과/모델 정확도 비교 데이터 전체가 복구
+                    # 불가능하게 사라질 수 있었다. storage.backup_database()는 내부에서
+                    # 별도의 소스/대상 커넥션을 열고 바로 닫으므로(sqlite3 Online
+                    # Backup API) 지금 열려 있는 이 쓰기 커넥션(conn)의 WAL/락과
+                    # 간섭하지 않는다. 백업이 실패해도 위에서 이미 commit()된
+                    # predictions 등 prune 결과에는 영향이 없도록 별도 try/except로
+                    # 감싼다 (analysis_team storage 리포트 2026-12-06_0017 발견점 #1,
+                    # synthesizer Top3 #3).
+                    try:
+                        _backup_path = storage.backup_database()
+                        _n_backups_pruned = storage.prune_backups(keep_days=DB_BACKUP_KEEP_DAYS)
+                        log.info(f"trading.db 백업 완료: {_backup_path} "
+                                 f"(오래된 백업 {_n_backups_pruned}개 정리, keep_days={DB_BACKUP_KEEP_DAYS})")
+                    except Exception as e:
+                        log.warning(f"trading.db 백업 실패 (predictions 등 보관주기 정리는 "
+                                    f"이미 완료됨, 다음날 재시도): {e}")
                     # trades는 1차 원장이라 prune 대상이 아니라 영구 누적되는데,
                     # 지금까지는 db_file_size_mb()(전체 파일 크기, MB)만 추세로
                     # 남아 다른 prune 대상 외 테이블(trading.db 자체의 WAL/freelist
