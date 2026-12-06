@@ -946,6 +946,10 @@ def run_one_cycle(conn) -> float | None:
     # 사이클에 복구된 것 — 총 결손 지속시간을 한 번만 로그로 남기고 추적을 지운다.
     for coin in [c for c in _missing_coin_fail_started if c not in missing_coins]:
         _downtime_sec = now_mono - _missing_coin_fail_started.pop(coin)
+        _warned_missing_coin_data.pop(coin, None)  # 이 코인만 복구된 경우에도 즉시
+        # 재경고 가능 상태로 되돌린다 — 나머지 쓰로틀(_warned_candle_nan 등)과
+        # 동일한 "개별 복구 시 즉시 재경고" 보장 (analysis_team execution 리포트
+        # 2026-12-06_0017 발견점 #1, synthesizer Top3 #1).
         log.info(f"[{coin}] 가격 데이터 복구 — 총 다운타임 {_downtime_sec:.0f}초")
 
     # "가격이 있음"과 "그 가격이 최신임"은 다른 얘기다 — missing_coins는 전자만
