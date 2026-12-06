@@ -2313,6 +2313,17 @@ def main():
                     # 조회뿐이라 매매/학습 로직에는 영향 없음 (analysis_team storage
                     # 리포트 2026-11-29_0018 발견점 #1, synthesizer Top3 #2).
                     _freelist_count = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                    # auto_vacuum=INCREMENTAL로 새로 만들어진 DB(storage.connect() 참고)에서는
+                    # freelist로 돌아간 빈 페이지를 이 호출로 파일 끝에서부터 돌려줘
+                    # db_file_size_mb()가 실제로 줄어들게 한다. auto_vacuum=NONE인 기존
+                    # trading.db에서는 이 PRAGMA가 즉시 빈 결과로 끝나는 사실상 no-op이라
+                    # 안전하다 — 매매/학습 로직과 무관한 순수 유지보수 호출 (analysis_team
+                    # storage 리포트 2026-12-06_0617 발견점 #1, synthesizer Top3 #1).
+                    # 주의: PRAGMA incremental_vacuum은 결과 row 하나당 페이지 1개씩을
+                    # 비우는 구조라, sqlite3 모듈이 cursor를 끝까지 소비(fetchall)하지
+                    # 않으면 첫 스텝(페이지 1개)만 비우고 멈춘다 — 직접 재현 확인함.
+                    # fetchall()로 끝까지 비운다.
+                    conn.execute("PRAGMA incremental_vacuum").fetchall()
                     # trading.db 자체에 대한 백업 경로가 전혀 없어, 디스크 손상/실수
                     # 삭제/WAL 체크포인트 도중 전원 차단 시 이 프로젝트가 장기간
                     # 누적해온 전략별 성과/모델 정확도 비교 데이터 전체가 복구

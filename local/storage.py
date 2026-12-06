@@ -371,6 +371,20 @@ def connect(db_path: Path | str = DB_PATH, consistent_read: bool = False):
         str(db_path), timeout=_BUSY_TIMEOUT_MS / 1000, factory=_RetryingConnection
     )
     conn.row_factory = sqlite3.Row
+    # auto_vacuum은 SQLite 문서상 "이 데이터베이스 파일에 아직 아무 것도 쓰여지지
+    # 않은" 시점에만 걸 수 있다 — 테이블 생성은 물론, 바로 아래 journal_mode=WAL
+    # PRAGMA조차 파일에 기록을 남겨 그 뒤로는 auto_vacuum PRAGMA가 조용히
+    # 무시된다(실측 확인됨: journal_mode=WAL을 먼저 호출하면 그 다음에 auto_vacuum=
+    # INCREMENTAL을 호출해도 auto_vacuum은 0/NONE으로 그대로 남는다). 그래서 이
+    # 커넥션이 여는 모든 PRAGMA/쓰기보다 앞서, connect() 진입 직후 가장 먼저
+    # 실행해야 한다. 이미 테이블이 있는 기존 trading.db(사용자 PC에 이미 배포된
+    # 파일 포함)에서는 이 PRAGMA가 조용히 무시되고 auto_vacuum=NONE(기본값)으로
+    # 남는다(전체 재작성 VACUUM 없이는 소급 적용 불가) — 신규 설치 DB부터만 효과가
+    # 있다는 뜻이라 매번 호출해도 기존 DB에는 안전한 no-op이다. 매일 prune 뒤
+    # incremental_vacuum(main_loop.py 참고)과 짝을 이뤄 앞으로 새로 만들어질 DB에서는
+    # "prune해도 파일 크기가 안 줄어든다"는 오판을 막아준다 (analysis_team storage
+    # 리포트 2026-12-06_0617 발견점 #1, synthesizer Top3 #1).
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     # WAL 모드에서는 synchronous=NORMAL이어도 "커밋된 트랜잭션이 롤백되지
     # 않는다"는 보장이 유지되면서, 매 커밋마다 걸리던 fsync 비용만 줄어든다
