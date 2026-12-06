@@ -297,6 +297,21 @@ _CONFIDENCE_STATS_LOG_INTERVAL_SEC = 3600
 _signal_overlap_state = {"last_logged": None}
 _SIGNAL_OVERLAP_LOG_INTERVAL_SEC = 3600
 
+# bollinger_rsi/trend_follow는 거래량(volume) 컬럼을 전혀 쓰지 않아, 체결
+# 한두 건으로 종가가 크게 흔들리는 저유동성 구간에서도 똑같이 BUY/SELL
+# 신호를 낸다 — 거래량 필터(HOLD 가드) 도입 자체는 저유동성 구간의 실제
+# 반등 기회까지 놓칠 수 있는 트레이드오프가 있어, 먼저 "저거래량 구간에서
+# 실제로 신호가 얼마나 나는지"부터 관측하고 사람이 필터 도입 여부를
+# 판단한다. 신호/베팅 로직은 전혀 건드리지 않는 순수 진단 집계다
+# (analysis_team strategy 리포트 2026-12-06_0617 구체적 제안 #1, synthesizer
+# Top3 #3).
+_VOLUME_SIGNAL_STRATEGIES = ("bollinger_rsi", "trend_follow")
+_VOLUME_SIGNAL_WINDOW = 20  # 직전 N개 봉 평균 거래량과 비교(1분봉 20개 = 20분)
+_LOW_VOLUME_SIGNAL_RATIO = 0.3  # 평균 대비 이 비율 미만이면 "저거래량 구간"으로 집계
+_volume_signal_counts: dict[tuple[str, str], dict] = {}
+_volume_signal_stats = {"last_logged": None}
+_VOLUME_SIGNAL_LOG_INTERVAL_SEC = 3600
+
 # 위 _confidence_stats 집계는 1시간마다 "근접 90% 비율"을 로그로만 남기고
 # 있었고, 그 수치가 얼마 이상이면 MAX_TRADE_FRACTION을 재검토해야 하는지에
 # 대한 기준이 코드/로그 어디에도 없어 집계가 실제 의사결정으로 이어지지
@@ -1134,6 +1149,28 @@ def run_one_cycle(conn) -> float | None:
                         if confidence >= _HIGH_CONFIDENCE_THRESHOLD:
                             _confidence_stats["near_cap"] += 1
 
+                        # 거래량 미사용 전략(bollinger_rsi/trend_follow)의 BUY/SELL
+                        # 신호가 저거래량 구간에서 얼마나 나는지 관측(위 선언부 주석
+                        # 참고). 신호/베팅 판단에는 전혀 쓰이지 않고, 계산 실패도
+                        # 조용히 무시해 신호 처리 자체를 막지 않는다.
+                        if strat_name in _VOLUME_SIGNAL_STRATEGIES:
+                            try:
+                                _vol = df["volume"]
+                                if len(_vol) > _VOLUME_SIGNAL_WINDOW:
+                                    _avg_vol = _vol.iloc[-_VOLUME_SIGNAL_WINDOW - 1:-1].mean()
+                                    _cur_vol = _vol.iloc[-1]
+                                    if pd.notna(_avg_vol) and _avg_vol > 0 and pd.notna(_cur_vol):
+                                        _vol_ratio = float(_cur_vol / _avg_vol)
+                                        _vkey = (strat_name, coin)
+                                        _vstat = _volume_signal_counts.setdefault(
+                                            _vkey, {"total": 0, "low_volume": 0, "ratio_sum": 0.0})
+                                        _vstat["total"] += 1
+                                        _vstat["ratio_sum"] += _vol_ratio
+                                        if _vol_ratio < _LOW_VOLUME_SIGNAL_RATIO:
+                                            _vstat["low_volume"] += 1
+                            except Exception:
+                                pass
+
                     if strat_name == "lstm_predictor":
                         # 바로 위 signal_with_confidence(df)가 이미 이 코인에 대해
                         # predict_proba를 호출해 strat.last_prob_up에 남겨뒀다 —
@@ -1533,6 +1570,51 @@ def run_one_cycle(conn) -> float | None:
             log.warning(f"signal_overlap_stats 진단 계산 실패(무시하고 계속 진행, "
                         f"매매 로직에는 영향 없음): {e}")
         _signal_overlap_state["last_logged"] = _now_mono_overlap
+
+    # bollinger_rsi/trend_follow의 BUY/SELL 신호 중 저거래량 구간에서 나온
+    # 비율을 1시간마다 요약 — 거래량 필터(HOLD 가드) 도입 여부를 사람이
+    # 판단할 근거만 쌓는다 (위 _volume_signal_counts 선언부 주석 참고).
+    _last_logged_vol_signal = _volume_signal_stats["last_logged"]
+    if _last_logged_vol_signal is None:
+        _volume_signal_stats["last_logged"] = _now_mono_conf
+    elif (_now_mono_conf - _last_logged_vol_signal) >= _VOLUME_SIGNAL_LOG_INTERVAL_SEC:
+        if _volume_signal_counts:
+            _vol_total = sum(s["total"] for s in _volume_signal_counts.values())
+            _vol_low = sum(s["low_volume"] for s in _volume_signal_counts.values())
+            _vol_low_ratio = _vol_low / _vol_total if _vol_total else 0.0
+            _vol_breakdown = ", ".join(
+                f"{_s}/{_c}:{_v['low_volume']}/{_v['total']}건(저거래량/전체, 평균비율 "
+                f"{_v['ratio_sum'] / _v['total']:.2f})"
+                for (_s, _c), _v in sorted(_volume_signal_counts.items())
+            )
+            log.info(f"[저거래량 신호 관측] 최근 {_VOLUME_SIGNAL_LOG_INTERVAL_SEC // 60}분간 "
+                     f"bollinger_rsi/trend_follow BUY/SELL 신호 {_vol_total}건 중 저거래량"
+                     f"(직전 {_VOLUME_SIGNAL_WINDOW}봉 평균 대비 {_LOW_VOLUME_SIGNAL_RATIO:.0%} "
+                     f"미만) 구간 {_vol_low}건({_vol_low_ratio:.1%}) — 전략/코인별: "
+                     f"{_vol_breakdown} — 관측용 집계, 거래량 필터 도입 여부는 이 비율이 "
+                     f"쌓인 뒤 사람이 판단")
+            try:
+                storage.set_meta(conn, "volume_signal_stats", {
+                    "window_minutes": _VOLUME_SIGNAL_LOG_INTERVAL_SEC // 60,
+                    "low_volume_ratio_threshold": _LOW_VOLUME_SIGNAL_RATIO,
+                    "window_bars": _VOLUME_SIGNAL_WINDOW,
+                    "total": _vol_total,
+                    "low_volume": _vol_low,
+                    "low_volume_ratio": _vol_low_ratio,
+                    "by_strategy_coin": {
+                        f"{_s}/{_c}": {
+                            "total": _v["total"],
+                            "low_volume": _v["low_volume"],
+                            "avg_ratio": _v["ratio_sum"] / _v["total"] if _v["total"] else None,
+                        }
+                        for (_s, _c), _v in _volume_signal_counts.items()
+                    },
+                    "updated_at": now,
+                })
+            except Exception as e:
+                log.warning(f"volume_signal_stats 메타 저장 실패(무시하고 계속 진행): {e}")
+        _volume_signal_counts.clear()
+        _volume_signal_stats["last_logged"] = _now_mono_conf
 
     # 위에서 사이클마다 캡처해둔 전략/모드별 max_drawdown_pct와 "현금 고갈
     # 경고" 슬롯 개수를, confidence_stats와 동일한 1시간 주기로 run.log +
